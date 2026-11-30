@@ -68,6 +68,9 @@ deps/
 # Ignore local WiFi credentials
 main/include/communication/wifi/esp32s3_local_config.h
 
+# Ignore the image signing private key
+signing-key.pem
+
 # Ignore the Python virtual environment (west and Zephyr's Python tools from tools/zephyr_setup.sh,
 # and the pinned clang-format from tools/clang-format/run.sh)
 .venv/

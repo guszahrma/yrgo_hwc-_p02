@@ -3,9 +3,10 @@
  */
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
-#include <zephyr/sys/util.h>
 
 #include "driver/adc/zephyr.h"
+#include "driver/boot/stub.h"
+#include "driver/boot/zephyr.h"
 #include "driver/factory/zephyr.h"
 #include "driver/gpio/zephyr.h"
 #include "driver/nvs/zephyr.h"
@@ -13,9 +14,6 @@
 #include "driver/tempsensor/tmp36.h"
 #include "driver/timer/zephyr.h"
 #include "driver/watchdog/zephyr.h"
-
-// Running stub until real drivers are implemented
-#include "driver/boot/stub.h"
 
 namespace driver::factory
 {
@@ -92,10 +90,6 @@ Zephyr::createWatchdog(std::uint32_t timeoutMs) noexcept
 // -----------------------------------------------------------------------------
 std::unique_ptr<driver::boot::Interface> Zephyr::createBoot() noexcept
 {
-    // Stub until boot::Zephyr is written (step A2). Firmware update only where the module is built
-    // in: not on the Daisy (RAM load).
-    constexpr bool updateSupported{IS_ENABLED(CONFIG_FUZ)};
-
 #ifdef CONFIG_MCUMGR_GRP_OS_RESET_MS
     // Logic stops kicking the watchdog one pass after "ready" (logic.cpp): mcumgr's own restart
     // must always come before the watchdog's timeout, or a working restart would look like a
@@ -103,8 +97,14 @@ std::unique_ptr<driver::boot::Interface> Zephyr::createBoot() noexcept
     static_assert(CONFIG_MCUMGR_GRP_OS_RESET_MS < WatchdogTimeoutMs,
                   "mcumgr's restart delay must stay below WatchdogTimeoutMs");
 #endif
+
+#ifdef CONFIG_FUZ
+    return std::make_unique<driver::boot::Zephyr>();
+#else
+    // Without the firmware update module (the Daisy, RAM load): a stub that says "not supported"
     return std::make_unique<driver::boot::Stub>(driver::boot::Version{1U, 0U, 0U, 0U}, true, false,
-                                                driver::boot::Version{}, updateSupported);
+                                                driver::boot::Version{}, false);
+#endif
 }
 
 // -----------------------------------------------------------------------------

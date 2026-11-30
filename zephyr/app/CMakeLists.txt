@@ -31,3 +31,6 @@ target_sources(app PRIVATE
     ${P02_MAIN}/source/driver/watchdog/zephyr.cpp
     ${P02_MAIN}/source/logic/logic.cpp
 )
+
+# The boot driver calls the firmware update module; without it, the factory uses the stub.
+target_sources_ifdef(CONFIG_FUZ app PRIVATE ${P02_MAIN}/source/driver/boot/zephyr.cpp)

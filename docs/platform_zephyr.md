@@ -83,17 +83,17 @@ recovery mode and `smpmgr`).
 ### Update demo
 
 Shows what MCUboot does with a new version, on the **Nucleo-G0B1RE and the Nano**: it starts v2 once as a
-test, and since v2 does not confirm itself, it goes back to v1 at the next reset. On these boards MCUboot
-runs in **swap using offset** (`zephyr/app/Kconfig.sysbuild`): the new image is written **one sector into**
+test, and goes back to v1 at the next reset unless you type `confirm`. On these boards MCUboot runs in
+**swap using offset** (`zephyr/app/Kconfig.sysbuild`): the new image is written **one sector into**
 `slot1_partition`, and the first sector of slot 1 is the free one that MCUboot moves the sectors into during
-the swap. Slot 0 is therefore one sector smaller than slot 1 (`zephyr/app/partitions/<board>.overlay`), so an
-update can be as large as slot 0. The old version is kept in slot 1 and can come back. The Daisy keeps RAM
-load, which has no rollback here.
+the swap. Slot 0 is therefore one sector smaller than slot 1 (`zephyr/app/partitions/<board>.overlay`), so
+an update can be as large as slot 0. The old version is kept in slot 1 and can come back. The Daisy keeps
+RAM load, which has no rollback here.
 
 The steps are done by hand for now: v2 is marked "test me" with `west sign --pad` and written to slot 1 with
 OpenOCD or esptool. With signing and updates over MCUmgr/SMP, the build signs the image, and P02 itself
-writes slot 1 and asks MCUboot for the test (`boot_request_upgrade()`), so these steps go away. P02 never
-confirms an image yet (`boot_write_img_confirmed()`), so every test ends in a revert.
+writes slot 1 and asks MCUboot for the test (`boot_request_upgrade()`), so these steps go away. P02 does not
+confirm itself yet (the self-test, step A4), so the test ends in a revert unless you type `confirm`.
 
 P02's version is in `zephyr/app/VERSION` (1.0.0) and goes into the image header when the image is signed.
 
@@ -178,8 +178,11 @@ Nucleo, `tio` shows `Secondary image: magic=good`, `Swap type: test`, `Starting 
 and `Image version: v2.0.0`. After the swap, v1 is at the **start** of slot 1 (no longer one sector in), and
 slot 1 plus one sector holds no image header, only v1's code.
 
-**6. Reset again: back to v1.** v2 did not confirm itself, so MCUboot swaps back: `Swap type: revert` and
-`Image version: v1.0.0`. The settings in `storage_partition` are kept.
+**6. Reset again: back to v1.** v2 was not confirmed (`status` says `not confirmed`), so MCUboot swaps back:
+`Swap type: revert` and `Image version: v1.0.0`. The settings in `storage_partition` are kept.
+
+To keep v2 instead: do steps 4 and 5 again, type `confirm` in `tio`, and reset. MCUboot now shows
+`Swap type: none`, and `status` shows `v2.0.0+0 (confirmed)`.
 
 **On the Nano,** MCUboot's output is not seen (see above), so read the image headers with esptool before
 step 5, after step 5 and after step 6: slot 0 (0x20000), the start of slot 1 (0x170000) and slot 1 plus one

@@ -65,9 +65,8 @@ continues with the stored settings, as after a reset. P02 does not wait to see w
 right after "Ready for restart" it stops kicking the [watchdog](#watchdog). Normally the client's own
 restart happens before the watchdog's timeout; if it does not, the watchdog restarts the board instead.
 
-For now the second slot always shows `empty`: the firmware update module cannot read it yet. On the
-Daisy Seed and on ESP-IDF there is no firmware update: `status` shows `Firmware update: not supported`,
-and `confirm` and `selftest` say so too.
+On the Daisy Seed and on ESP-IDF there is no firmware update: `status` shows `Firmware update: not
+supported`, and `confirm` and `selftest` say so too.
 
 ## Watchdog
 

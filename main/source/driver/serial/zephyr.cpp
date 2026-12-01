@@ -2,27 +2,57 @@
  * @file Zephyr serial driver implementation.
  */
 
+#include <cerrno>
 #include <cstdint>
+#include <cstring>
 
 #include <zephyr/device.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
 
+#if defined(CONFIG_FUZ_SMP)
+#include <fuz/fuz.h>
+#endif
+
 #include "driver/serial/zephyr.h"
 
 namespace driver::serial
 {
+namespace
+{
+/**
+ * @brief Check whether a byte starts an SMP frame (0x06 first frame, 0x04 continuation).
+ *
+ * @param[in] byte The first byte of a line.
+ *
+ * @return true if the line is an SMP frame and the SMP transport is built in.
+ */
+constexpr bool startsSmpFrame(const unsigned char byte) noexcept
+{
+#if defined(CONFIG_FUZ_SMP)
+    return (0x06U == byte) || (0x04U == byte);
+#else
+    (void)byte;
+    return false;
+#endif
+}
+} // namespace
+
 // --------------------------------------------------------------------------------
 Zephyr::Zephyr(const device* uart) noexcept
     : myUart{uart}
     , myReady{false}
+    , myTxMutex{}
     , myInterruptDriven{false}
     , myRxRing{}
     , myRxStorage{}
     , myInternalBuf{}
     , myInternalLen{0U}
     , myPortOpen{false}
+    , myIsSmpLine{false}
 {
+    k_mutex_init(&myTxMutex);
+
     if (nullptr == myUart)
     {
         printk("Zephyr serial: no UART device given.\n");
@@ -45,6 +75,14 @@ Zephyr::Zephyr(const device* uart) noexcept
     }
 
     myReady = true;
+
+#if defined(CONFIG_FUZ_SMP)
+    // The module writes its SMP responses through this object, so it must outlive every request.
+    if (0 != fuz_init(writeSmpFrame, this))
+    {
+        printk("Zephyr serial: the firmware update module's SMP transport is not set up.\n");
+    }
+#endif
 }
 
 // --------------------------------------------------------------------------------
@@ -83,14 +121,35 @@ bool Zephyr::readByte(unsigned char& byte) noexcept
 }
 
 // --------------------------------------------------------------------------------
+int Zephyr::writeSmpFrame(const std::uint8_t* data, std::size_t len, void* param) noexcept
+{
+    auto* self{static_cast<Zephyr*>(param)};
+    if ((nullptr == self) || (!self->myReady) || (nullptr == data)) { return -EINVAL; }
+
+    self->write(data, len);
+    return 0;
+}
+
+// --------------------------------------------------------------------------------
+void Zephyr::write(const std::uint8_t* data, std::size_t len) noexcept
+{
+    // uart_poll_out() waits for each byte to be sent, so the mutex is held for the whole write:
+    // at 115200 baud (the Nucleo's UART) about 87 us per byte, ~2 ms for a line of text and
+    // ~11 ms for an SMP frame (127 bytes). USB serial ports (the Nano) are much faster.
+    (void)k_mutex_lock(&myTxMutex, K_FOREVER);
+    for (std::size_t i{}; i < len; ++i)
+    {
+        uart_poll_out(myUart, data[i]);
+    }
+    (void)k_mutex_unlock(&myTxMutex);
+}
+
+// --------------------------------------------------------------------------------
 void Zephyr::print(const char* text) noexcept
 {
     if ((!myReady) || (nullptr == text)) { return; }
 
-    for (const char* p{text}; '\0' != *p; ++p)
-    {
-        uart_poll_out(myUart, static_cast<unsigned char>(*p));
-    }
+    write(reinterpret_cast<const std::uint8_t*>(text), std::strlen(text));
 }
 
 // --------------------------------------------------------------------------------
@@ -112,6 +171,7 @@ bool Zephyr::readLine(char* buffer, std::size_t maxSize) noexcept
         {
             while (readByte(byte)) {}
             myInternalLen = 0U;
+            myIsSmpLine   = false;
         }
         myPortOpen = portOpen;
     }
@@ -120,9 +180,21 @@ bool Zephyr::readLine(char* buffer, std::size_t maxSize) noexcept
     {
         if (('\n' == byte) || ('\r' == byte))
         {
+            if (myIsSmpLine)
+            {
+                // An SMP frame goes to the firmware update module, not echoed and not to Logic.
+#if defined(CONFIG_FUZ_SMP)
+                (void)fuz_receive_smp_frame(reinterpret_cast<const std::uint8_t*>(myInternalBuf),
+                                            myInternalLen);
+#endif
+                myInternalLen = 0U;
+                myIsSmpLine   = false;
+                continue;
+            }
+
             // Echo a line break so the next output starts on a new line.
-            uart_poll_out(myUart, '\r');
-            uart_poll_out(myUart, '\n');
+            static constexpr std::uint8_t lineBreak[]{'\r', '\n'};
+            write(lineBreak, sizeof(lineBreak));
 
             if (0U < myInternalLen)
             {
@@ -141,8 +213,10 @@ bool Zephyr::readLine(char* buffer, std::size_t maxSize) noexcept
         }
         else if ((InternalBufLen - 1U) > myInternalLen)
         {
-            // Echo the character so the user sees what they type.
-            uart_poll_out(myUart, byte);
+            if (0U == myInternalLen) { myIsSmpLine = startsSmpFrame(byte); }
+
+            // Echo the character so the user sees what they type; SMP frames are not echoed.
+            if (!myIsSmpLine) { write(&byte, 1U); }
             myInternalBuf[myInternalLen++] = static_cast<char>(byte);
         }
     }

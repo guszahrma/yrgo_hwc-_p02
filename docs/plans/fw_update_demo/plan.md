@@ -28,14 +28,20 @@ Only the PC side; P02 is not changed.
 
 The first demo build is flashed by hand (`west flash`).
 
-## Iteration 2: self-test and flashing
+## Iteration 2: flashing
+
+Only the PC side; P02 is not changed. Split from the self-test 2026-12-02, so flashing comes first.
+
+* The app: *Flash* per board, for the demo build chosen: erases both slots, then writes MCUboot and
+  P02, with the GUI's hold on the port let go meanwhile.
+
+## Iteration 3: self-test
 
 * P02: the self-test behaviour acts at boot (`pass` confirms, `fail` reverts), and a `revert` command.
   A branch of its own.
-* The app: the self-test behaviour with *Store*, *Revert as P02*, and *Flash* (erases both slots,
-  then writes MCUboot and P02).
+* The app: the self-test behaviour with *Store*, and *Revert as P02*.
 
-## Iteration 3: the rest
+## Iteration 4: the rest
 
 * The Daisy: a card with the serial log, text commands and `status`; its update buttons fail with the
   board's answer (no fuz on the Daisy).

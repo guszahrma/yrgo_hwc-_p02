@@ -223,14 +223,22 @@ def describe(slot: Slot, slots: list[Slot]) -> str:
     return "not started"
 
 
-def bootloader(slots: list[Slot], candidates: list[Candidate]) -> str:
+def bootloader(slots: list[Slot], candidates: list[Candidate], flashed: str | None = None) -> str:
     """What the running image says about the bootloader (MCUboot) on the board.
+
+    flashed: the demo build the app last flashed on the board, if any; its MCUboot is then known,
+    unless the board was flashed by other means since.
 
     MCUboot reports nothing about itself over SMP. It checks slot 0 at every start, so a running
     unsigned image shows that it checks no signature. A running signed image does not show that it
     does: an MCUboot without a signature check starts it too. 'west flash' writes a demo build's
     MCUboot and P02 together, so the build in slot 0 is a likely guess.
     """
+    if flashed is not None:
+        build = next((c for c in candidates if c.name == flashed), None)
+        if build is not None:
+            check = "checks no signature" if build.signature == "unsigned" else f"checks signatures ({build.signature})"
+            return f"Bootloader: {check},\nflashed by this app with {build.name}"
     running = next((s for s in slots if s.slot == 0), None)
     if running is None:
         return "Bootloader: unknown"

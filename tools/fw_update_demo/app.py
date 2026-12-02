@@ -10,19 +10,22 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import queue
 import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
+import flash
 import p02
 from images import Candidate, ImageError, Slot, bootloader, describe, is_testing, load_candidate, match, scan_builds
 from smp_link import Outcome, SmpLink
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BUILD_ROOT = ROOT / "zephyr" / "app" / "build"
+FLASHED_FILE = "fw_update_demo_flashed.json"  # in the build root: the demo build last flashed per board
 
 POLL_S = 0.05  # how often each board's port is read
 REFRESH_AFTER_START_S = 1.0  # P02 prints its start lines before mcumgr is ready
@@ -47,6 +50,10 @@ class BoardSession:
         # Set when an SMP request got no valid answer: a late answer may still come and would be read
         # as the answer to the next request, so the port is opened again, which drops it
         self.out_of_step = False
+        # While a demo build is flashed, the port is let go: esptool needs it, and the board restarts
+        self.flashing = False
+        self.released = asyncio.Event()
+        self.released.set()
 
     def post(self, kind: str, *data: object) -> None:
         self.events.put((kind, self.board.key, *data))
@@ -57,6 +64,8 @@ class BoardSession:
     async def run(self) -> None:
         """Keeps the port open: connects, reads lines, and connects again after the board is lost."""
         while True:
+            while self.flashing:
+                await asyncio.sleep(0.2)
             self.link = SmpLink(self.board.port)
             try:
                 await self.link.connect(timeout_s=3.0)
@@ -64,15 +73,23 @@ class BoardSession:
                 self.post("connected", False)
                 await asyncio.sleep(2.0)
                 continue
+            self.released.clear()
+            if self.flashing:
+                await self._let_go()
+                continue
             self.connected = True
             self.post("connected", True)
             self.log("·", f"connected to {self.board.port}")
-            await self.refresh()
+            # Not awaited: the loop must stay free to let go of the port when a flash waits for it
+            self._spawn(self.refresh())
             await self.send_text("status", log=False)
             try:
                 while True:
                     if self.out_of_step:
                         raise RuntimeError("an SMP answer did not come in time")
+                    if self.flashing:
+                        self.log("·", "port let go for flashing")
+                        break
                     for line in await self.link.read_lines():
                         self.log("←", line)
                         if p02.is_start(line):
@@ -88,11 +105,15 @@ class BoardSession:
                 self.connected = False
                 self.out_of_step = False
                 self.post("connected", False)
-                try:
-                    await self.link.disconnect()
-                except Exception:
-                    pass
+                await self._let_go()
             await asyncio.sleep(1.0)
+
+    async def _let_go(self) -> None:
+        try:
+            await self.link.disconnect()
+        except Exception:
+            pass
+        self.released.set()
 
     def _spawn(self, coro) -> None:
         asyncio.ensure_future(coro)
@@ -129,6 +150,9 @@ class BoardSession:
             self.log("·", f"not connected: {what} not sent")
             return None
         async with self.busy:
+            if not self.connected:  # the port was let go for flashing while this waited
+                self.log("·", f"not connected: {what} not sent")
+                return None
             self.log("SMP →", what)
             try:
                 outcome = await action(self.link)
@@ -157,6 +181,49 @@ class BoardSession:
         if outcome and outcome.ok:
             self.log("·", f"upload took {time.monotonic() - started:.1f} s")
         self.post("progress", 0, 0)
+
+
+    async def flash(self, candidate: Candidate) -> None:
+        """Erases both slots and writes the demo build's MCUboot and app, with the port let go meanwhile."""
+        build = candidate.path.parents[2]  # <build>/app/zephyr/zephyr.signed.bin
+        try:
+            layout = flash.read_layout(build)
+        except Exception as e:
+            self.log("flash", f"{build.name}: cannot read its partitions ({e})")
+            return
+        steps = flash.commands(self.board.flasher, build, layout, self.board.port)
+        async with self.busy:
+            self.flashing = True
+            try:
+                await self.released.wait()
+                self.log("flash →", f"{build.name}: erase both slots, write MCUboot and P02")
+                ok = True
+                for step in steps:
+                    self.log("flash", " ".join(step))
+                    ok = await self._run(step)
+                    if not ok:
+                        break
+                self.log("flash ←", f"{build.name}: {'done' if ok else 'failed'}")
+                if ok:
+                    self.post("flashed", build.name)
+            finally:
+                self.flashing = False
+
+    async def _run(self, command: list[str]) -> bool:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+            )
+        except OSError as e:
+            self.log("flash", f"cannot start {command[0]}: {e}")
+            return False
+        assert process.stdout is not None
+        # esptool redraws its progress with \r: show each step, not every percent
+        async for raw in process.stdout:
+            for line in raw.decode(errors="replace").split("\r"):
+                if line.strip():
+                    self.log("flash", line.rstrip())
+        return await process.wait() == 0
 
 
 class Worker:
@@ -209,9 +276,13 @@ class BoardCard(ttk.LabelFrame):
         self.countdown = ttk.Label(self, text="No test running", font=("TkDefaultFont", 12, "bold"))
         self.countdown.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
+        ttk.Label(self, text="Demo build").grid(row=4, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        self.choice = ttk.Combobox(self, state="readonly", width=48)
+        self.choice.grid(row=5, column=0, columnspan=4, sticky="we")
+
         # P02's own commands, as text on the serial port
         product = ttk.LabelFrame(self, text="P02 (text commands)", padding=8)
-        product.grid(row=4, column=0, columnspan=4, sticky="we", pady=(8, 0))
+        product.grid(row=6, column=0, columnspan=4, sticky="we", pady=(8, 0))
         for i, (label, command) in enumerate(
             (
                 ("Status", lambda: self.text("status")),
@@ -223,10 +294,7 @@ class BoardCard(ttk.LabelFrame):
 
         # What the client (this app) does over SMP
         client = ttk.LabelFrame(self, text="Client (SMP)", padding=8)
-        client.grid(row=5, column=0, columnspan=4, sticky="we", pady=(8, 0))
-        ttk.Label(client, text="Firmware to upload").grid(row=0, column=0, columnspan=3, sticky="w")
-        self.choice = ttk.Combobox(client, state="readonly", width=48)
-        self.choice.grid(row=1, column=0, columnspan=3, sticky="we")
+        client.grid(row=7, column=0, columnspan=4, sticky="we", pady=(8, 0))
         self.progress = ttk.Progressbar(client, maximum=1.0)
         self.progress.grid(row=2, column=0, columnspan=3, sticky="we", pady=4)
         for i, (label, command) in enumerate(
@@ -243,6 +311,15 @@ class BoardCard(ttk.LabelFrame):
                 row=3 + i // 3, column=i % 3, sticky="we", padx=2, pady=2
             )
 
+        # Writing MCUboot and P02 with the board's own tool, not through P02
+        tool = board.flasher.tool
+        flashing = ttk.LabelFrame(self, text=f"Flash ({'OpenOCD' if tool == 'openocd' else tool})", padding=8)
+        flashing.grid(row=8, column=0, columnspan=4, sticky="we", pady=(8, 0))
+        ttk.Button(flashing, text="Flash MCUboot and P02", command=self.flash).grid(row=0, column=0, padx=2, pady=2)
+        ttk.Label(flashing, text="erases both slots; stored settings kept", foreground="#6b7280").grid(
+            row=0, column=1, sticky="w", padx=6
+        )
+
     # Actions: always offered; the board's answer shows in the log
 
     def selected(self) -> Candidate | None:
@@ -255,6 +332,20 @@ class BoardCard(ttk.LabelFrame):
             self.app.note(self.board.key, "choose the firmware to upload first")
             return
         self.app.worker.do(self.board.key, lambda s: s.upload(candidate))
+
+    def flash(self) -> None:
+        candidate = self.selected()
+        if candidate is None or candidate.board != self.board.board:
+            self.app.note(self.board.key, f"choose a demo build for {self.board.board} first")
+            return
+        if not messagebox.askokcancel(
+            "Flash",
+            f"Flash {candidate.name} on the {self.board.title}?\n\n"
+            "Both slots are erased, then its MCUboot and P02 are written. Stored settings are kept.",
+            parent=self,
+        ):
+            return
+        self.app.worker.do(self.board.key, lambda s: s.flash(candidate))
 
     def mark(self, permanent: bool) -> None:
         candidate = self.selected()
@@ -321,7 +412,7 @@ class BoardCard(ttk.LabelFrame):
                 text=f"Slot {i}: v{slot.version}\n{name}\n{describe(slot, slots)}",
                 background="#fff3d6" if slot.active and not slot.confirmed else "",
             )
-        self.bootloader.configure(text=bootloader(slots, self.app.candidates))
+        self.bootloader.configure(text=bootloader(slots, self.app.candidates, self.app.flashed.get(self.board.key)))
 
     def set_progress(self, done: int, total: int) -> None:
         self.progress["value"] = done / total if total else 0
@@ -350,6 +441,8 @@ class App:
         self.events: queue.Queue = queue.Queue()
         self.candidates: list[Candidate] = []
         self.added: list[Path] = []
+        # The demo build this app last flashed on each board: its MCUboot is the one on the board
+        self.flashed: dict[str, str] = self.load_flashed()
 
         root.title("P02 · Firmware update demo")
         root.columnconfigure(1, weight=1)
@@ -445,6 +538,18 @@ class App:
             self.worker.do(self.target.get(), lambda s: s.send_text(text))
             self.entry.delete(0, "end")
 
+    def load_flashed(self) -> dict[str, str]:
+        try:
+            return json.loads((self.build_root / FLASHED_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def save_flashed(self) -> None:
+        try:
+            (self.build_root / FLASHED_FILE).write_text(json.dumps(self.flashed, indent=2) + "\n")
+        except OSError as e:
+            self.note(None, f"cannot save {FLASHED_FILE}: {e}")
+
     def note(self, board: str | None, text: str) -> None:
         self.append(board, "·", text)
 
@@ -452,7 +557,7 @@ class App:
         self.log.configure(state="normal")
         self.log.insert("end", time.strftime("%H:%M:%S "), "time")
         self.log.insert("end", f"{(board or 'app'):<7}", board or "")
-        self.log.insert("end", f"{direction:<6}", "smp" if direction.startswith("SMP") else "")
+        self.log.insert("end", f"{direction:<6}", "smp" if direction.startswith(("SMP", "flash")) else "")
         self.log.insert("end", text + "\n")
         self.log.see("end")
         self.log.configure(state="disabled")
@@ -474,6 +579,10 @@ class App:
                     card.self_test.configure(text=f"Self-test behaviour: {data[0]}")
                 elif kind == "progress":
                     card.set_progress(*data)
+                elif kind == "flashed":
+                    self.flashed[board] = data[0]
+                    self.save_flashed()
+                    card.set_slots(card.slots)
         except queue.Empty:
             pass
         self.root.after(50, self.poll)

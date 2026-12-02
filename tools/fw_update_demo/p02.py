@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from flash import Flasher
+
 
 @dataclass(frozen=True)
 class Board:
@@ -12,11 +14,14 @@ class Board:
     title: str
     port: str  # the fixed name from tools/udev/99-p02.rules
     board: str  # CONFIG_BOARD of its demo builds
+    flasher: Flasher  # as CI flashes it (.github/workflows/ci.yml)
 
 
 BOARDS = (
-    Board("nucleo", "Nucleo-G0B1RE", "/dev/tty_nucleo_g0b1re", "nucleo_g0b1re"),
-    Board("nano", "Arduino Nano ESP32", "/dev/tty_arduino_nano_esp32", "arduino_nano_esp32"),
+    Board("nucleo", "Nucleo-G0B1RE", "/dev/tty_nucleo_g0b1re", "nucleo_g0b1re", Flasher("openocd", "board/st_nucleo_g0.cfg")),
+    Board(
+        "nano", "Arduino Nano ESP32", "/dev/tty_arduino_nano_esp32", "arduino_nano_esp32", Flasher("esptool", "esp32s3")
+    ),
 )
 
 # Printed by Logic's constructor each time P02 starts (Logic::loadStoredUserSettings())

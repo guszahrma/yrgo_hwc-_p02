@@ -9,6 +9,7 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 
 #if defined(CONFIG_FUZ_SMP)
 #include <fuz/fuz.h>
@@ -36,6 +37,20 @@ constexpr bool startsSmpFrame(const unsigned char byte) noexcept
     return false;
 #endif
 }
+
+/** Check whether a byte ends a line. */
+constexpr bool endsLine(const unsigned char byte) noexcept
+{ return ('\n' == byte) || ('\r' == byte); }
+
+// The receive thread: one for the whole program, used by the first object with the interrupt API.
+// A cooperative priority, above the main thread's (0): it takes the input while the main thread
+// waits for its output to be sent, and runs until it has sorted what was received.
+constexpr std::size_t ReceiveStackSize{1024U};
+constexpr int ReceivePriority{K_PRIO_COOP(CONFIG_NUM_COOP_PRIORITIES - 1)};
+
+K_KERNEL_STACK_DEFINE(receiveStack, ReceiveStackSize);
+k_thread receiveThreadData;
+atomic_t receiveThreadTaken{ATOMIC_INIT(0)}; // 1 while an object has the thread
 } // namespace
 
 // --------------------------------------------------------------------------------
@@ -44,14 +59,24 @@ Zephyr::Zephyr(const device* uart) noexcept
     , myReady{false}
     , myTxMutex{}
     , myInterruptDriven{false}
+    , myHasThread{false}
+    , myRxSem{}
     , myRxRing{}
     , myRxStorage{}
+    , myTextRing{}
+    , myTextStorage{}
+    , mySmpBuf{}
+    , mySmpLen{0U}
+    , myAtLineStart{true}
     , myInternalBuf{}
     , myInternalLen{0U}
     , myPortOpen{false}
     , myIsSmpLine{false}
 {
     k_mutex_init(&myTxMutex);
+    k_sem_init(&myRxSem, 0U, 1U);
+    ring_buf_init(&myRxRing, RxBufLen, myRxStorage);
+    ring_buf_init(&myTextRing, RxBufLen, myTextStorage);
 
     if (nullptr == myUart)
     {
@@ -66,12 +91,20 @@ Zephyr::Zephyr(const device* uart) noexcept
         return;
     }
 
-    // Receive by interrupt, so bytes arriving between two readLine() calls are kept.
-    ring_buf_init(&myRxRing, RxBufLen, myRxStorage);
+    // Receive by interrupt and sort in the receive thread, so bytes arriving while the main thread
+    // is busy are kept.
     if (0 == uart_irq_callback_user_data_set(myUart, onInterrupt, this))
     {
-        uart_irq_rx_enable(myUart);
         myInterruptDriven = true;
+        if (atomic_cas(&receiveThreadTaken, 0, 1))
+        {
+            myHasThread = true;
+            (void)k_thread_create(&receiveThreadData, receiveStack,
+                                  K_KERNEL_STACK_SIZEOF(receiveStack), receiveThread, this, nullptr,
+                                  nullptr, ReceivePriority, 0, K_NO_WAIT);
+            (void)k_thread_name_set(&receiveThreadData, "serial_rx");
+        }
+        uart_irq_rx_enable(myUart);
     }
 
     myReady = true;
@@ -93,6 +126,11 @@ Zephyr::~Zephyr() noexcept
         uart_irq_rx_disable(myUart);
         uart_irq_callback_user_data_set(myUart, nullptr, nullptr);
     }
+    if (myHasThread)
+    {
+        k_thread_abort(&receiveThreadData);
+        (void)atomic_clear(&receiveThreadTaken);
+    }
 }
 
 // --------------------------------------------------------------------------------
@@ -109,15 +147,51 @@ void Zephyr::onInterrupt(const device* uart, void* param) noexcept
         // Bytes that do not fit are dropped, as a full line would be anyway.
         ring_buf_put(&self->myRxRing, data, static_cast<std::uint32_t>(count));
     }
+    k_sem_give(&self->myRxSem);
 }
 
 // --------------------------------------------------------------------------------
-bool Zephyr::readByte(unsigned char& byte) noexcept
+void Zephyr::receiveThread(void* param, void*, void*) noexcept
 {
-    if (myInterruptDriven) { return 1U == ring_buf_get(&myRxRing, &byte, 1U); }
+    auto* self{static_cast<Zephyr*>(param)};
+    while (true)
+    {
+        (void)k_sem_take(&self->myRxSem, K_FOREVER);
+        unsigned char byte{};
+        while (1U == ring_buf_get(&self->myRxRing, &byte, 1U))
+        {
+            self->sortByte(byte);
+        }
+    }
+}
 
-    // uart_poll_in() returns 0 when a character was read and -1 when there is none (non-blocking).
-    return 0 == uart_poll_in(myUart, &byte);
+// --------------------------------------------------------------------------------
+void Zephyr::sortByte(const unsigned char byte) noexcept
+{
+    if (myAtLineStart)
+    {
+        myIsSmpLine   = startsSmpFrame(byte);
+        myAtLineStart = false;
+    }
+
+    if (myIsSmpLine)
+    {
+        if (endsLine(byte))
+        {
+            // An SMP frame goes to the firmware update module, not echoed and not to Logic.
+#if defined(CONFIG_FUZ_SMP)
+            (void)fuz_receive_smp_frame(mySmpBuf, mySmpLen);
+#endif
+            mySmpLen      = 0U;
+            myAtLineStart = true;
+        }
+        else if (sizeof(mySmpBuf) > mySmpLen) { mySmpBuf[mySmpLen++] = byte; }
+        return;
+    }
+
+    // Text that does not fit is dropped, as in onInterrupt()
+    (void)ring_buf_put(&myTextRing, &byte, 1U);
+    if (endsLine(byte)) { myAtLineStart = true; }
 }
 
 // --------------------------------------------------------------------------------
@@ -159,7 +233,28 @@ bool Zephyr::readLine(char* buffer, std::size_t maxSize) noexcept
 
     unsigned char byte{};
 
-    // A monitor has just opened the port (DTR set): drop what was received before. When the PC
+    // Without the receive thread, sort what has arrived here: from the interrupt's ring buffer
+    // (another object has the thread), or by polling. uart_poll_in() returns 0 when a character was
+    // read and -1 when there is none (non-blocking).
+    if (!myHasThread)
+    {
+        if (myInterruptDriven)
+        {
+            while (1U == ring_buf_get(&myRxRing, &byte, 1U))
+            {
+                sortByte(byte);
+            }
+        }
+        else
+        {
+            while (0 == uart_poll_in(myUart, &byte))
+            {
+                sortByte(byte);
+            }
+        }
+    }
+
+    // A monitor has just opened the port (DTR set): drop the text received before. When the PC
     // opens a USB serial port with echo on, it sends the app's waiting output straight back, which
     // would otherwise end up in front of the first command. Only USB serial ports (CDC ACM) report
     // DTR.
@@ -169,29 +264,16 @@ bool Zephyr::readLine(char* buffer, std::size_t maxSize) noexcept
         const bool portOpen{0U != dtr};
         if (portOpen && !myPortOpen)
         {
-            while (readByte(byte)) {}
+            while (1U == ring_buf_get(&myTextRing, &byte, 1U)) {}
             myInternalLen = 0U;
-            myIsSmpLine   = false;
         }
         myPortOpen = portOpen;
     }
 
-    while (readByte(byte))
+    while (1U == ring_buf_get(&myTextRing, &byte, 1U))
     {
-        if (('\n' == byte) || ('\r' == byte))
+        if (endsLine(byte))
         {
-            if (myIsSmpLine)
-            {
-                // An SMP frame goes to the firmware update module, not echoed and not to Logic.
-#if defined(CONFIG_FUZ_SMP)
-                (void)fuz_receive_smp_frame(reinterpret_cast<const std::uint8_t*>(myInternalBuf),
-                                            myInternalLen);
-#endif
-                myInternalLen = 0U;
-                myIsSmpLine   = false;
-                continue;
-            }
-
             // Echo a line break so the next output starts on a new line.
             static constexpr std::uint8_t lineBreak[]{'\r', '\n'};
             write(lineBreak, sizeof(lineBreak));
@@ -213,10 +295,8 @@ bool Zephyr::readLine(char* buffer, std::size_t maxSize) noexcept
         }
         else if ((InternalBufLen - 1U) > myInternalLen)
         {
-            if (0U == myInternalLen) { myIsSmpLine = startsSmpFrame(byte); }
-
-            // Echo the character so the user sees what they type; SMP frames are not echoed.
-            if (!myIsSmpLine) { write(&byte, 1U); }
+            // Echo the character so the user sees what they type.
+            write(&byte, 1U);
             myInternalBuf[myInternalLen++] = static_cast<char>(byte);
         }
     }

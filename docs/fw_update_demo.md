@@ -1,0 +1,75 @@
+# Firmware update demo app
+
+A desktop app that shows P02's firmware update on the Nucleo-G0B1RE and the Arduino Nano ESP32:
+upload a new version, test it or install it for good, restart, and confirm or revert it, while the
+serial log shows what each board does. The Daisy Seed is not in it yet (it has no firmware update).
+
+## 1. Build the demo builds
+
+A *demo build* is P02 for one board with a chosen version, *confirm mode* (who may confirm a new
+image: P02, the client – this app – or both) and signature (none, the demo key, or another key). All of them have a 20 s time limit: if nobody confirms
+a test image within 20 s, the board restarts and the previous version comes back.
+
+```bash
+tools/fw_update_demo/build_demo.sh all                # the list in demo_builds.conf, ~1–2 min each
+tools/fw_update_demo/build_demo.sh nucleo 2.0.0 by_any  # or one at a time
+tools/fw_update_demo/build_demo.sh nucleo 2.0.0 by_product demo_key
+```
+
+They land in `zephyr/app/build/<board>_v<version>_<mode>`, with `_demo_key` or `_other_key` at the
+end for a signed one, where the app finds them. The app's *Signature* column shows how each image is
+signed.
+
+## 2. Flash the first one
+
+The app does not flash yet. Flash a v1 demo build with the Zephyr environment set up:
+
+```bash
+west flash -d zephyr/app/build/nucleo_g0b1re_v1.0.0_by_product
+west flash -d zephyr/app/build/arduino_nano_esp32_v1.0.0_by_product --esp-device /dev/tty_arduino_nano_esp32
+```
+
+If the board has been used for an update before, erase its slots first (see the update demo in
+[platform_zephyr.md](platform_zephyr.md)), or an old version may come back.
+
+## 3. Start the app
+
+```bash
+tools/fw_update_demo/run.sh                  # both boards
+tools/fw_update_demo/run.sh --boards nucleo  # one board
+```
+
+It asks for your `sudo` password: it takes the boards' CI runners offline while it runs, so no CI job
+takes the ports, and brings them back when you close it.
+
+## 4. Show an update
+
+1. Choose a demo build under *Firmware to upload* and press *Upload to slot 1*.
+2. Press *Test* (one boot as a test) or *Install permanently* (no test, no self-test).
+3. Press *Restart*. The new version starts; as a test, the card counts down the time limit.
+4. While it runs as a test, decide:
+   * *Confirm as P02* – P02's `confirm` command: P02 keeps the new version.
+   * *Confirm as client* – the app confirms over SMP.
+   * *Revert as client* – the app restarts the board without confirming: the previous version comes
+     back.
+   * *Hang* – P02 stops working; the watchdog restarts the board and the previous version comes back.
+   * Nothing – after 20 s the board restarts and the previous version comes back.
+
+Every button is always there: if the confirm mode does not allow something, the board says so in the
+log. For example, with a `by_client` demo build P02's own `confirm` is refused. Known limit: in
+`by_product`, *Confirm as client* is still accepted, until the firmware update module refuses it.
+
+To start over, upload and install v1 the same way.
+
+## 5. Show signed images
+
+Flash a `demo_key` v1 (step 2, e.g. `nucleo_g0b1re_v1.0.0_by_product_demo_key`): its bootloader
+(MCUboot) starts only images signed with the demo key. Then upload, *Test* and *Restart*:
+
+* a `demo_key` v2 starts as a test, as before;
+* an unsigned v2 (no `_demo_key` in the name) or an `other_key` v2 does not start: the bootloader
+  finds the signature missing or wrong, and v1 keeps running.
+
+The demo key is MCUboot's own test key, which anyone can download: it shows how signing works, not
+how to protect a product. A board with an unsigned demo build's bootloader starts every image,
+signed or not.

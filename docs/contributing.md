@@ -209,6 +209,12 @@ It waits for a running job to finish, takes the runner offline, and opens `tio`.
 (`Ctrl+T`, `q`), the runner comes back online; jobs queued in the meantime wait until then. It asks for
 your `sudo` password, as starting and stopping a runner needs root.
 
+Any other program that needs the ports, the same way:
+
+```bash
+tools/hil/runner_pause.sh nucleo nano -- <command>   # the runners come back when the command exits
+```
+
 The test can also be run by hand after flashing:
 
 ```bash

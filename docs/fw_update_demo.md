@@ -14,11 +14,17 @@ a test image within 20 s, the board restarts and the previous version comes back
 tools/fw_update_demo/build_demo.sh all                # the list in demo_builds.conf, ~1–2 min each
 tools/fw_update_demo/build_demo.sh nucleo 2.0.0 by_any  # or one at a time
 tools/fw_update_demo/build_demo.sh nucleo 2.0.0 by_product demo_key
+tools/fw_update_demo/build_demo.sh nucleo 1.0.0 by_product none boot_wdt
 ```
 
 They land in `zephyr/app/build/<board>_v<version>_<mode>`, with `_demo_key` or `_other_key` at the
 end for a signed one, where the app finds them. The app's *Signature* column shows how each image is
 signed.
+
+A `boot_wdt` build (folder ending in `_boot_wdt`) has a bootloader that starts the board's watchdog
+(10 s) before it starts the new image. Flash one first if you want an image that never gets as far as
+P02 – one for the other board, for example – to be restarted and reverted by itself. Without it, such
+an image hangs until you press RESET.
 
 ## 2. Start the app
 
@@ -49,7 +55,8 @@ first (see the update demo in [platform_zephyr.md](platform_zephyr.md)), or an o
 
 ## 4. Show an update
 
-1. Choose a demo build under *Demo build* and press *Upload to slot 1*.
+1. Choose a demo build under *Demo build* and press *Upload to slot 1*. The list shows the board's
+   own builds; untick *Only this board's* to also upload a build for the other board.
 2. Press *Test* (one boot as a test) or *Install permanently* (no test, no self-test).
 3. Press *Restart*. The new version starts; as a test, the card counts down the time limit.
 4. While it runs as a test, decide:

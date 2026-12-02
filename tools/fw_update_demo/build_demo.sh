@@ -3,13 +3,17 @@
 # chosen version, confirm mode and signature and fuz's 20 s time limit for confirming, each in its own
 # build directory, zephyr/app/build/<board>_v<version>_<mode>[_<signature>], where the app finds it.
 #
-#   tools/fw_update_demo/build_demo.sh <board> <version> <mode> [<signature>]   e.g. ... nucleo 2.0.0 by_any
+#   tools/fw_update_demo/build_demo.sh <board> <version> <mode> [<signature> [<bootloader>]]
+#                                                     e.g. ... nucleo 2.0.0 by_any
 #   tools/fw_update_demo/build_demo.sh all            every line in demo_builds.conf
 #
 # <board> is nucleo or nano; <mode> is at_boot, by_product, by_client or by_any (fuz's FUZ_CONFIRM);
 # <signature> is none (the default: MCUboot checks only the hash), demo_key (ECDSA P-256 with MCUboot's
 # public test key, and MCUboot checks the signature) or other_key (signed with a key of its own,
 # zephyr/app/build/demo_other_key.pem, made the first time; MCUboot from a demo_key build refuses it).
+# <bootloader> is plain (the default) or boot_wdt: MCUboot starts the board's watchdog (watchdog0)
+# before it starts the image, so an image that hangs before P02 starts the watchdog is restarted and
+# reverted too (an image for another board, for example).
 # Sets up the Zephyr environment itself if it is not set up in this shell.
 set -euo pipefail
 
@@ -19,14 +23,17 @@ list="$here/demo_builds.conf"
 
 # The time limit for confirming in every demo build, ms (see AGENTS.md: Time limit for a decision)
 TIMEOUT_MS=20000
+# MCUboot's watchdog time limit in boot_wdt builds, ms: within the Nucleo's IWDG (~32 s at most), and
+# long enough for P02 to start its own watchdog (MCUboot feeds it during a swap)
+BOOT_WDT_MS=10000
 
 usage() {
-    sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
 build_one() {
-    local board=$1 version=$2 mode=$3 signature=${4:-none}
+    local board=$1 version=$2 mode=$3 signature=${4:-none} bootloader=${5:-plain}
     local target extra=() suffix=""
     case "$board" in
         nucleo) target=nucleo_g0b1re ;;
@@ -66,6 +73,19 @@ build_one() {
             return 1
             ;;
     esac
+    case "$bootloader" in
+        plain) ;;
+        boot_wdt)
+            extra+=(-Dmcuboot_CONFIG_WATCHDOG=y -Dmcuboot_CONFIG_BOOT_WATCHDOG_SETUP_AT_BOOT=y
+                -Dmcuboot_CONFIG_BOOT_WATCHDOG_INSTALL_TIMEOUT_AT_BOOT=y
+                -Dmcuboot_CONFIG_BOOT_WATCHDOG_TIMEOUT_MS="$BOOT_WDT_MS")
+            suffix+="_boot_wdt"
+            ;;
+        *)
+            echo "error: unknown bootloader '$bootloader' (plain or boot_wdt)" >&2
+            return 1
+            ;;
+    esac
     if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         echo "error: version '$version' is not <major>.<minor>.<patch>" >&2
         return 1
@@ -81,7 +101,7 @@ build_one() {
 }
 
 [[ $# -ge 1 ]] || usage
-if [[ "$1" != all && $# -ne 3 && $# -ne 4 ]]; then usage; fi
+if [[ "$1" != all && ( $# -lt 3 || $# -gt 5 ) ]]; then usage; fi
 
 if [[ -z "${ZEPHYR_BASE:-}" ]]; then
     # shellcheck source=../zephyr_env.sh
@@ -90,9 +110,10 @@ fi
 
 if [[ "$1" == all ]]; then
     failed=()
-    while read -r board version mode signature _; do
+    while read -r board version mode signature bootloader _; do
         [[ -z "${board:-}" || "$board" == \#* ]] && continue
-        build_one "$board" "$version" "$mode" "${signature:-none}" || failed+=("$board $version $mode ${signature:-none}")
+        build_one "$board" "$version" "$mode" "${signature:-none}" "${bootloader:-plain}" ||
+            failed+=("$board $version $mode ${signature:-none} ${bootloader:-plain}")
     done < "$list"
     if [[ ${#failed[@]} -gt 0 ]]; then
         printf 'error: failed: %s\n' "${failed[@]}" >&2

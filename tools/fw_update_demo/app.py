@@ -253,6 +253,7 @@ class BoardCard(ttk.LabelFrame):
         self.app = app
         self.board = board
         self.slots: list[Slot] = []
+        self.all_candidates: list[Candidate] = []  # every known image; candidates: those in the dropdown
         self.candidates: list[Candidate] = []
         self.started_at: float | None = None  # when P02 last printed its start lines
 
@@ -276,7 +277,12 @@ class BoardCard(ttk.LabelFrame):
         self.countdown = ttk.Label(self, text="No test running", font=("TkDefaultFont", 12, "bold"))
         self.countdown.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
-        ttk.Label(self, text="Demo build").grid(row=4, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        ttk.Label(self, text="Demo build").grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        # Off: other boards' builds too, to show what happens with an image for the wrong board
+        self.own_only = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            self, text="Only this board's", variable=self.own_only, command=self.refilter
+        ).grid(row=4, column=2, columnspan=2, sticky="e", pady=(8, 0))
         self.choice = ttk.Combobox(self, state="readonly", width=48)
         self.choice.grid(row=5, column=0, columnspan=4, sticky="we")
 
@@ -374,14 +380,22 @@ class BoardCard(ttk.LabelFrame):
     # Updates from the worker
 
     def set_candidates(self, candidates: list[Candidate]) -> None:
-        # This board's demo builds first, then files of unknown board
+        self.all_candidates = candidates
+        self.refilter()
+
+    def refilter(self) -> None:
+        # This board's demo builds first, then files of unknown board, then (if shown) other boards'
+        candidates = self.all_candidates
         own = [c for c in candidates if c.board == self.board.board]
-        other = [c for c in candidates if c.board is None]
+        unknown = [c for c in candidates if c.board is None]
+        other = [] if self.own_only.get() else [c for c in candidates if c.board not in (None, self.board.board)]
         previous = self.selected()
-        self.candidates = own + other
+        self.candidates = own + unknown + other
         self.choice["values"] = [self.app.candidate_text(c) for c in self.candidates]
         if previous in self.candidates:
             self.choice.current(self.candidates.index(previous))
+        else:
+            self.choice.set("")
 
     def set_connected(self, connected: bool) -> None:
         self.status.configure(

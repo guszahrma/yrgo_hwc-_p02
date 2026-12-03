@@ -130,6 +130,17 @@ jobs:
         run: tools/zephyr_setup.sh
         env:
           GITHUB_TOKEN: ${{ github.token }} # west sdk install's API request, see zephyr_setup.sh
+      # P02's signing key from the repository secret, for signed images (AGENTS.md: Signed images).
+      # Without the secret (e.g. a fork) the build is unsigned, with a warning.
+      - name: Write the signing key
+        env:
+          P02_SIGNING_KEY: ${{ secrets.P02_SIGNING_KEY }}
+        run: |
+          if [ -n "$P02_SIGNING_KEY" ]; then
+            (umask 077 && printf '%s\n' "$P02_SIGNING_KEY" > signing-key.pem)
+          else
+            echo "::warning::No P02_SIGNING_KEY secret: building unsigned images"
+          fi
       # P02 with MCUboot (zephyr/app/sysbuild.conf). BOARD_ROOT is needed on the command line: sysbuild
       # looks up the board before the app's CMakeLists.txt runs.
       - name: Build the P02 app with MCUboot
@@ -177,6 +188,17 @@ jobs:
         run: tools/zephyr_setup.sh
         env:
           GITHUB_TOKEN: ${{ github.token }} # west sdk install's API request, see zephyr_setup.sh
+      # P02's signing key from the repository secret, for signed images (AGENTS.md: Signed images).
+      # Without the secret (e.g. a fork) the build is unsigned, with a warning.
+      - name: Write the signing key
+        env:
+          P02_SIGNING_KEY: ${{ secrets.P02_SIGNING_KEY }}
+        run: |
+          if [ -n "$P02_SIGNING_KEY" ]; then
+            (umask 077 && printf '%s\n' "$P02_SIGNING_KEY" > signing-key.pem)
+          else
+            echo "::warning::No P02_SIGNING_KEY secret: building unsigned images"
+          fi
       - name: Build Zephyr's blinky
         run: |
           source tools/zephyr_env.sh
@@ -224,6 +246,17 @@ jobs:
         run: tools/zephyr_setup.sh
         env:
           GITHUB_TOKEN: ${{ github.token }} # west sdk install's API request, see zephyr_setup.sh
+      # P02's signing key from the repository secret, for signed images (AGENTS.md: Signed images).
+      # Without the secret (e.g. a fork) the build is unsigned, with a warning.
+      - name: Write the signing key
+        env:
+          P02_SIGNING_KEY: ${{ secrets.P02_SIGNING_KEY }}
+        run: |
+          if [ -n "$P02_SIGNING_KEY" ]; then
+            (umask 077 && printf '%s\n' "$P02_SIGNING_KEY" > signing-key.pem)
+          else
+            echo "::warning::No P02_SIGNING_KEY secret: building unsigned images"
+          fi
       # The board is in Zephyr, so no BOARD_ROOT.
       - name: Build Zephyr's blinky
         run: |

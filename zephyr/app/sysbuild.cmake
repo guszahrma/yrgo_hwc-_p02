@@ -14,6 +14,13 @@ if(SB_CONFIG_BOOTLOADER_MCUBOOT AND SB_CONFIG_MCUBOOT_MODE_SWAP_USING_OFFSET)
   endif()
 endif()
 
+# Kconfig.sysbuild builds unsigned when signing-key.pem is missing; say so, as Zephyr stops the build
+# on a Kconfig warning.
+if(SB_CONFIG_BOOTLOADER_MCUBOOT AND SB_CONFIG_BOOT_SIGNATURE_TYPE_NONE)
+  message(WARNING "P02: no signing key (signing-key.pem at the repository root): building unsigned "
+                  "images. A board with a signed build's MCUboot will not start them.")
+endif()
+
 # Checks after every build that P02's signed image fits in its slots (tools/check_image_size.py): the
 # linker only checks slot 0, and not at all on the ESP32-S3.
 if(SB_CONFIG_BOOTLOADER_MCUBOOT)

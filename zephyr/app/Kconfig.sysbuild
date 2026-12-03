@@ -14,4 +14,19 @@ choice MCUBOOT_MODE
 	default MCUBOOT_MODE_SWAP_USING_OFFSET if BOARD_ARDUINO_NANO_ESP32
 endchoice
 
+# Signed images on every board: ECDSA P-256 with P02's key, signing-key.pem at the repository root (not
+# committed; CI writes it from the secret P02_SIGNING_KEY). Without the file, P02 is built unsigned
+# (sysbuild.cmake warns), and MCUboot from that build starts only unsigned images (see AGENTS.md: Signed
+# images). Read when the build directory is configured: after adding or removing the key, build with
+# -p always.
+P02_SIGNING_KEY := $(shell,cd "$(APP_DIR)/../.." && pwd)/signing-key.pem
+P02_SIGNATURE := $(shell,test -f "$(P02_SIGNING_KEY)" && echo BOOT_SIGNATURE_TYPE_ECDSA_P256 || echo BOOT_SIGNATURE_TYPE_NONE)
+
+choice BOOT_SIGNATURE_TYPE
+	default $(P02_SIGNATURE)
+endchoice
+
+configdefault BOOT_SIGNATURE_KEY_FILE
+	default "$(P02_SIGNING_KEY)" if BOOT_SIGNATURE_TYPE_ECDSA_P256
+
 source "share/sysbuild/Kconfig"

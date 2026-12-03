@@ -37,8 +37,9 @@ public:
      */
     void start() noexcept override
     {
-        myStarted  = true;
-        myLastTime = Clock::now();
+        myStarted          = true;
+        myLastTime         = Clock::now();
+        myTimeoutSimulated = false; // A started timer counts from now, as the real ones do
         std::printf("Stub timer started.\n");
     }
 
@@ -108,7 +109,7 @@ public:
     /**
      * @brief Let the period elapse at once, so a test does not wait for the host clock.
      *
-     * The next call to timeout() returns true if the timer is running.
+     * The next call to timeout() returns true if the timer is running; start() clears it.
      */
     void simulateTimeout() noexcept { myTimeoutSimulated = true; }
 
@@ -118,6 +119,6 @@ private:
     Clock::time_point myLastTime;
     std::uint32_t myPeriodMs;
     bool myStarted;
-    bool myTimeoutSimulated{false}; // Set by simulateTimeout(), cleared by the next timeout()
+    bool myTimeoutSimulated{false}; // Set by simulateTimeout(), cleared by timeout() and start()
 };
 } // namespace driver::timer

@@ -12,6 +12,8 @@ import argparse
 import asyncio
 import json
 import queue
+import shutil
+import subprocess
 import threading
 import time
 import tkinter as tk
@@ -143,6 +145,11 @@ class BoardSession:
         # A command such as 'confirm' changes the slots without SMP: read them again once P02 has
         # handled it
         self.loop.call_later(REFRESH_AFTER_TEXT_S, self._spawn, self.refresh())
+
+    async def set_self_test(self, behaviour: str) -> None:
+        """Sets P02's self-test behaviour, keeps it after a reset, and reads it back from 'status'."""
+        for command in (f"selftest {behaviour}", "store", "status"):
+            await self.send_text(command)
 
     async def smp(self, what: str, action) -> Outcome | None:
         """Runs an SMP action, logs what it asked and what the board answered, then reads the slots."""
@@ -293,10 +300,19 @@ class BoardCard(ttk.LabelFrame):
             (
                 ("Status", lambda: self.text("status")),
                 ("Confirm as P02", lambda: self.text("confirm")),
+                ("Revert as P02", lambda: self.text("revert")),
                 ("Hang", lambda: self.text("hang")),
             )
         ):
             ttk.Button(product, text=label, command=command).grid(row=0, column=i, sticky="we", padx=2, pady=2)
+        # Stored with 'store', so it also acts after the restart that starts the update
+        ttk.Label(product, text="Self-test after an update (stored):").grid(
+            row=1, column=0, columnspan=4, sticky="w", pady=(6, 0)
+        )
+        for i, behaviour in enumerate(("pass", "fail", "skip")):
+            ttk.Button(product, text=behaviour.capitalize(), command=lambda b=behaviour: self.set_self_test(b)).grid(
+                row=2, column=i, sticky="we", padx=2, pady=2
+            )
 
         # What the client (this app) does over SMP
         client = ttk.LabelFrame(self, text="Client (SMP)", padding=8)
@@ -373,6 +389,9 @@ class BoardCard(ttk.LabelFrame):
         self.app.worker.do(
             self.board.key, lambda s: s.smp("revert as client: restart without confirm (os reset)", lambda link: link.reset())
         )
+
+    def set_self_test(self, behaviour: str) -> None:
+        self.app.worker.do(self.board.key, lambda s: s.set_self_test(behaviour))
 
     def text(self, command: str) -> None:
         self.app.worker.do(self.board.key, lambda s: s.send_text(command))
@@ -510,13 +529,53 @@ class App:
         self.entry = ttk.Entry(bottom)
         self.entry.grid(row=1, column=1, sticky="we", padx=6, pady=(6, 0))
         self.entry.bind("<Return>", lambda _e: self.send())
+        self.entry.bind("<<Copy>>", lambda _e: (self.copy_entry(), "break")[1])
         bottom.columnconfigure(1, weight=1)
         ttk.Button(bottom, text="Send", command=self.send).grid(row=1, column=2, pady=(6, 0))
+        copying = ttk.Frame(bottom)
+        copying.grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Button(copying, text="Copy selection", command=self.copy_selection).pack(side="left")
+        ttk.Button(copying, text="Copy whole log", command=self.copy_all).pack(side="left", padx=(6, 0))
+        # Ctrl+C and the right-click menu copy the same way as the buttons (see copy()); a click gives
+        # the log the keyboard focus, which a disabled Text does not take by itself
+        self.log.bind("<Button-1>", lambda _e: self.log.focus_set(), add="+")
+        self.log.bind("<<Copy>>", lambda _e: (self.copy_selection(), "break")[1])
+        menu = tk.Menu(self.log, tearoff=False)
+        menu.add_command(label="Copy", command=self.copy_selection)
+        menu.add_command(label="Copy whole log", command=self.copy_all)
+        self.log.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
 
         self.rescan()
         self.worker = Worker(boards, self.events)
         self.root.after(50, self.poll)
         self.root.after(200, self.tick)
+
+    def copy_selection(self) -> None:
+        if self.log.tag_ranges("sel"):
+            self.copy(self.log.get("sel.first", "sel.last"))
+        else:
+            self.note(None, "nothing selected in the log")
+
+    def copy_entry(self) -> None:
+        if self.entry.selection_present():
+            self.copy(self.entry.selection_get())
+
+    def copy_all(self) -> None:
+        self.copy(self.log.get("1.0", "end-1c"))
+
+    def copy(self, text: str) -> None:
+        # Tk serves the clipboard itself: the text can be pasted in Linux programs while the app runs
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        # WSLg passes the clipboard on to Windows only when its owner changes, so a second copy from
+        # the app never got there: write Windows' clipboard directly (UTF-16, or clip.exe
+        # reads the text in the console's code page)
+        clip = shutil.which("clip.exe")
+        if clip:
+            try:
+                subprocess.run([clip], input=text.encode("utf-16-le"), timeout=5, check=True)
+            except (OSError, subprocess.SubprocessError) as e:
+                self.note(None, f"copy to the Windows clipboard failed ({e})")
 
     def candidate_text(self, c: Candidate) -> str:
         return f"{c.name} · v{c.version}" + (f" · {c.mode}" if c.mode else "") + f" · {c.signature}"

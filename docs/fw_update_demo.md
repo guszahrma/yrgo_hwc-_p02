@@ -3,6 +3,7 @@
 A desktop app that shows P02's firmware update on the Nucleo-G0B1RE and the Arduino Nano ESP32:
 upload a new version, test it or install it for good, restart, and confirm or revert it, while the
 serial log shows what each board does. The Daisy Seed is not in it yet (it has no firmware update).
+*Copy selection* and *Copy whole log* under the log put it on the clipboard, e.g. for a bug report.
 
 ## 1. Build the demo builds
 
@@ -57,10 +58,15 @@ first (see the update demo in [platform_zephyr.md](platform_zephyr.md)), or an o
 
 1. Choose a demo build under *Demo build* and press *Upload to slot 1*. The list shows the board's
    own builds; untick *Only this board's* to also upload a build for the other board.
-2. Press *Test* (one boot as a test) or *Install permanently* (no test, no self-test).
-3. Press *Restart*. The new version starts; as a test, the card counts down the time limit.
-4. While it runs as a test, decide:
+2. Choose what P02's self-test does after the update: *Pass* (P02 confirms), *Fail* (P02 reverts)
+   or *Skip* (P02 decides nothing; you decide after the restart). The card shows it under *Self-test
+   behaviour*; it is stored, so it also holds after a reset.
+3. Press *Test* (one boot as a test) or *Install permanently* (no test, no self-test).
+4. Press *Restart*. The new version starts; as a test, the card counts down the time limit, and
+   with *Pass* or *Fail* the self-test decides after 5 s.
+5. With *Skip*, or within the 5 s, decide:
    * *Confirm as P02* – P02's `confirm` command: P02 keeps the new version.
+   * *Revert as P02* – P02's `revert` command: P02 restarts, and the previous version comes back.
    * *Confirm as client* – the app confirms over SMP.
    * *Revert as client* – the app restarts the board without confirming: the previous version comes
      back.

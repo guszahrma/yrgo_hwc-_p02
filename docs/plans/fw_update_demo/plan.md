@@ -38,8 +38,8 @@ Only the PC side; P02 is not changed. Split from the self-test 2026-12-02, so fl
 ## Iteration 3: self-test
 
 * P02: the self-test behaviour acts at boot (`pass` confirms, `fail` reverts), and a `revert` command.
-  A branch of its own.
-* The app: the self-test behaviour with *Store*, and *Revert as P02*.
+  A branch of its own (#127, merged).
+* The app: *Pass*, *Fail*, *Skip* (`selftest`, then `store`), and *Revert as P02*.
 
 ## Iteration 4: the rest
 

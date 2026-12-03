@@ -133,8 +133,9 @@ TEST(LogicSelfTest, PassWhereOnlyTheClientConfirmsLeavesTheDecisionToTheClient)
     factory.boot().simulateConfirmResult(driver::boot::ConfirmResult::NotAllowed);
 
     const std::string output{stepAfterSelfTestTime(factory, *logic)};
-    EXPECT_TRUE(contains(output, "Self-test passed (simulated): only the client may confirm on this "
-                                 "board, waiting for it\r\n"));
+    EXPECT_TRUE(contains(output,
+                         "Self-test passed (simulated): only the client may confirm on this "
+                         "board, waiting for it\r\n"));
     EXPECT_FALSE(contains(output, "Confirm not allowed"));
     EXPECT_FALSE(factory.boot().isConfirmed());
     EXPECT_EQ(0U, factory.boot().revertCount());
@@ -159,7 +160,8 @@ TEST(LogicSelfTest, FailShutsDownAndRevertsOnlyAfterItsTime)
     ASSERT_TRUE(factory.statusLed().read());
 
     const std::string output{stepAfterSelfTestTime(factory, *logic)};
-    EXPECT_TRUE(contains(output, "Self-test failed: restarting, the previous version comes back\r\n"));
+    EXPECT_TRUE(
+        contains(output, "Self-test failed: restarting, the previous version comes back\r\n"));
     EXPECT_EQ(1U, factory.boot().revertCount());
     EXPECT_FALSE(factory.timer().isRunning()); // Blinking stopped
     EXPECT_FALSE(factory.statusLed().read());

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds demo builds for the firmware update demo app: P02 with MCUboot for one board target, with a
 # chosen version, confirm mode and signature and fuz's 20 s time limit for confirming, each in its own
-# build directory, zephyr/app/build/<board>_v<version>_<mode>[_<signature>], where the app finds it.
+# build directory, zephyr/app/build/<board>_v<version>_<mode>[_<signature>][_boot_wdt], where the app
+# finds it.
 #
 #   tools/fw_update_demo/build_demo.sh <board> <version> <mode> [<signature> [<bootloader>]]
 #                                                     e.g. ... nucleo 2.0.0 by_any

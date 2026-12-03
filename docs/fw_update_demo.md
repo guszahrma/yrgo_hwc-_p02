@@ -22,6 +22,8 @@ They land in `zephyr/app/build/<board>_v<version>_<mode>`, with `_demo_key` or `
 end for a signed one, where the app finds them. The app's *Signature* column shows how each image is
 signed.
 
+Some demo builds give the same image hash, so a slot may name several (see [Known issues](#known-issues)).
+
 A `boot_wdt` build (folder ending in `_boot_wdt`) has a bootloader that starts the board's watchdog
 (10 s) before it starts the new image. Flash one first if you want an image that never gets as far as
 P02 – one for the other board, for example – to be restarted and reverted by itself. Without it, such
@@ -91,3 +93,16 @@ Flash a `demo_key` v1 (step 3, e.g. `nucleo_g0b1re_v1.0.0_by_product_demo_key`):
 The demo key is MCUboot's own test key, which anyone can download: it shows how signing works, not
 how to protect a product. A board with an unsigned demo build's bootloader starts every image,
 signed or not.
+
+## Known issues
+
+* **Some demo builds give the same image hash, so the app cannot tell which one is on the board.**
+  The board reports only the hash. It covers the header and the code, not the signature, so a signed
+  and an unsigned build share it; `by_any` and `by_product` even give the same bytes while the
+  firmware update module treats them alike. A slot then names all
+  the builds that fit, and the *Bootloader* line may say *unknown*. To be solved so that each variant
+  gives its own hash:
+  * `by_any` and `by_product` differ once the firmware update module refuses the client's confirm in
+    `by_product`;
+  * a signed and an unsigned build differ only if the version, or extra information in the image
+    (a protected TLV, part of the hash), tells them apart.

@@ -6,6 +6,7 @@ slots a board reports over SMP with the images it knows.
 
 from __future__ import annotations
 
+import os
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -195,12 +196,37 @@ class Slot:
     bootable: bool = True
 
 
-def match(slot: Slot, candidates: list[Candidate]) -> Candidate | None:
-    """The known image in a slot, by its hash."""
-    for candidate in candidates:
-        if candidate.sha256 == slot.sha256:
-            return candidate
-    return None
+def matches(slot: Slot, candidates: list[Candidate]) -> list[Candidate]:
+    """The known images in a slot, by its hash: several when demo builds share a hash.
+
+    The hash covers the header and the code, not the signature: a build signed and the same build
+    unsigned have one hash, and so do builds whose options do not change the code (by_any and
+    by_product while fuz treats them alike). SMP reports only the hash, so which one is on the board
+    cannot be told.
+    """
+    return [c for c in candidates if c.sha256 == slot.sha256]
+
+
+def names(found: list[Candidate]) -> str:
+    """The name of the image in a slot, or the names of all builds with its hash."""
+    if not found:
+        return "unknown build"
+    if len(found) == 1:
+        return found[0].name
+    # Demo builds of one version: the common start once, then what tells them apart
+    # (nucleo_g0b1re_v2.0.0: by_any, by_product, ...); other names in full
+    start = os.path.commonprefix([c.name for c in found])
+    end = start.rfind(f"_v{found[0].version}_")
+    if end < 0:
+        return ", ".join(c.name for c in found) + " (same hash)"
+    start = start[: end + len(found[0].version) + 2]
+    return f"{start}: " + ", ".join(c.name[len(start) + 1 :] for c in found) + " (same hash)"
+
+
+def time_limit(found: list[Candidate]) -> int | None:
+    """fuz's time limit of the image in a slot, if all builds that give it agree."""
+    limits = {c.timeout_ms for c in found}
+    return limits.pop() if len(limits) == 1 else None
 
 
 def is_testing(slots: list[Slot]) -> bool:
@@ -242,12 +268,16 @@ def bootloader(slots: list[Slot], candidates: list[Candidate], flashed: str | No
     running = next((s for s in slots if s.slot == 0), None)
     if running is None:
         return "Bootloader: unknown"
-    known = match(running, candidates)
-    if known is None:
+    found = matches(running, candidates)
+    if not found:
         return "Bootloader: unknown (slot 0 is not a known build)"
-    if known.signature == "unsigned":
+    signatures = {c.signature for c in found}
+    if len(signatures) > 1:
+        # The same hash signed and unsigned: whether a signature is there cannot be told over SMP
+        return "Bootloader: unknown (slot 0's hash fits demo builds\nboth signed and unsigned)"
+    if signatures == {"unsigned"}:
         return "Bootloader: checks no signature (it starts an unsigned image)"
     return (
-        f"Bootloader: probably checks signatures ({known.signature}),\n"
-        f"if it was flashed with {known.name}"
+        f"Bootloader: probably checks signatures ({found[0].signature}),\n"
+        f"if it was flashed with {names(found)}"
     )

@@ -1,5 +1,6 @@
 """Tests of images.py: image headers and hashes, build directories, slots (fake files)."""
 
+import dataclasses
 import struct
 import tempfile
 import unittest
@@ -17,11 +18,13 @@ from images import (
     describe,
     is_testing,
     load_candidate,
-    match,
+    matches,
+    names,
     read_header,
     read_key_hash,
     read_sha256,
     scan_builds,
+    time_limit,
 )
 
 HASH = bytes(range(32))
@@ -92,9 +95,48 @@ class TestImage(unittest.TestCase):
         self.assertIn("unknown", bootloader([Slot(0, "1.0.0", b"\x99" * 32)], [a, b]))
         self.assertIn("unknown", bootloader([], [a, b]))
 
+    def test_same_image(self):
+        # Signed and unsigned, or two confirm modes with the same code: one hash, several builds
+        unsigned = fake_image()
+        signed = fake_image(tlvs=[(0x01, b"\x11" * 32), (0x10, HASH), (0x22, b"\x30" * 72)])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            limit = "CONFIG_FUZ_CONFIRM_TIMEOUT_MS=20000\n"
+            builds = [
+                load_candidate(write_build(root, "nucleo_v2.0.0_by_any", limit, unsigned)),
+                load_candidate(write_build(root, "nucleo_v2.0.0_by_product", limit, unsigned)),
+                load_candidate(
+                    write_build(
+                        root,
+                        "nucleo_v2.0.0_by_product_demo_key",
+                        limit + 'CONFIG_MCUBOOT_SIGNATURE_KEY_FILE="/x/root-ec-p256.pem"\n',
+                        signed,
+                    )
+                ),
+            ]
+        slot = Slot(0, "2.0.0", HASH, active=True)
+        found = matches(slot, builds)
+        self.assertEqual(len(found), 3)
+        self.assertEqual(
+            names(found), "nucleo_v2.0.0: by_any, by_product, by_product_demo_key (same hash)"
+        )
+        self.assertEqual(time_limit(found), 20000)
+        self.assertIn("unknown", bootloader([slot], builds))
+        # Only the unsigned ones: the conclusion holds
+        self.assertIn("checks no signature", bootloader([slot], builds[:2]))
+        self.assertEqual(names(found[:1]), "nucleo_v2.0.0_by_any")
+        plain = load_candidate_named(builds[0], "nucleo")
+        self.assertEqual(names([plain, builds[1]]), "nucleo, nucleo_v2.0.0_by_product (same hash)")
+        self.assertEqual(names([]), "unknown build")
+
     def test_no_hash(self):
         with self.assertRaises(ImageError):
             read_sha256(fake_image(tlvs=[(0x01, b"\x11" * 32)]))
+
+
+def load_candidate_named(candidate, name: str):
+    """The same image under another build's name (a build whose name has no version)."""
+    return dataclasses.replace(candidate, name=name)
 
 
 def write_build(root: Path, name: str, config: str, image: bytes) -> Path:
@@ -148,8 +190,8 @@ class TestSlots(unittest.TestCase):
             path = Path(tmp) / "p02.signed.bin"
             path.write_bytes(fake_image())
             candidate = load_candidate(path)
-        self.assertIs(match(Slot(0, "2.0.0", HASH), [candidate]), candidate)
-        self.assertIsNone(match(Slot(0, "2.0.0", b"\0" * 32), [candidate]))
+        self.assertEqual(matches(Slot(0, "2.0.0", HASH), [candidate]), [candidate])
+        self.assertEqual(matches(Slot(0, "2.0.0", b"\0" * 32), [candidate]), [])
 
     def test_describe_a_test(self):
         running = Slot(0, "2.0.0", HASH, active=True)

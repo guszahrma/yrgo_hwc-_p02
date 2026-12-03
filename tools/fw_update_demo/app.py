@@ -22,7 +22,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import flash
 import p02
-from images import Candidate, ImageError, Slot, bootloader, describe, is_testing, load_candidate, match, scan_builds
+from images import Candidate, ImageError, Slot, bootloader, describe, is_testing, load_candidate, matches, names, scan_builds, time_limit
 from smp_link import Outcome, SmpLink
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -271,7 +271,9 @@ class BoardCard(ttk.LabelFrame):
         slots.grid(row=1, column=0, columnspan=4, sticky="we", pady=(8, 4))
         self.slot_labels = []
         for i in range(2):
-            label = ttk.Label(slots, text=f"Slot {i}: –", justify="left", relief="groove", padding=6, width=34)
+            label = ttk.Label(
+                slots, text=f"Slot {i}: –", justify="left", relief="groove", padding=6, width=34, wraplength=260
+            )
             label.grid(row=0, column=i, sticky="nswe", padx=(0, 6))
             self.slot_labels.append(label)
         # MCUboot reports nothing about itself: a conclusion from the image in slot 0
@@ -439,10 +441,8 @@ class BoardCard(ttk.LabelFrame):
                     background="",
                 )
                 continue
-            known = match(slot, self.app.candidates)
-            name = known.name if known else "unknown build"
             label.configure(
-                text=f"Slot {i}: v{slot.version}\n{name}\n{describe(slot, slots)}",
+                text=f"Slot {i}: v{slot.version}\n{names(matches(slot, self.app.candidates))}\n{describe(slot, slots)}",
                 background="#fff3d6" if slot.active and not slot.confirmed else "",
             )
         self.bootloader.configure(text=bootloader(slots, self.app.candidates, self.app.flashed.get(self.board.key)))
@@ -456,11 +456,11 @@ class BoardCard(ttk.LabelFrame):
             self.countdown.configure(text="No test running", foreground="")
             return
         running = next(s for s in self.slots if s.active)
-        known = match(running, self.app.candidates)
-        if not known or not known.timeout_ms or self.started_at is None:
+        limit = time_limit(matches(running, self.app.candidates))
+        if not limit or self.started_at is None:
             self.countdown.configure(text="Test running: no time limit known", foreground="#7a4b00")
             return
-        left = known.timeout_ms / 1000 - (time.monotonic() - self.started_at)
+        left = limit / 1000 - (time.monotonic() - self.started_at)
         if left > 0:
             self.countdown.configure(text=f"Test running: {left:4.1f} s left to confirm", foreground="#7a4b00")
         else:

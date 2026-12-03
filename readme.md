@@ -90,6 +90,7 @@ P02 also runs on the Electrosmith Daisy Seed and the ST Nucleo-G0B1RE (Zephyr): 
 | [ESP-IDF environment](docs/platform_esp_idf.md) | Installing ESP-IDF, building and flashing, drivers |
 | [Zephyr environment](docs/platform_zephyr.md) | Installing Zephyr, building and flashing, samples, drivers |
 | [Usage](docs/usage.md) | Serial commands, wiring, switching between ESP-IDF and Zephyr |
+| [Firmware update demo app](docs/fw_update_demo.md) | A desktop app that shows firmware updates on the Nucleo and the Nano: building the demo builds, uploading, testing, confirming, reverting |
 | [Architecture](docs/architecture.md) | Interfaces, factories, adding hardware or drivers, folder structure |
 | [Boards](docs/boards.md) | Supported boards and what a board needs to run P02 |
 | [P02 on the Arduino Nano ESP32](docs/p02_arduino_nano_esp32.md) | How P02 uses the Nano, wiring. The board itself: [Arduino Nano ESP32](zephyr/boards/arduino/nano_esp32/doc/index.md) |

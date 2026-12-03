@@ -3,7 +3,7 @@
 A desktop app on the PC that shows firmware updates on the boards: pick a demo build, upload it, test
 or install it, restart, and confirm or revert it, while the serial log shows what each board does.
 The design decisions are in [AGENTS.md](../../../AGENTS.md) (*Firmware update demo app*); this file
-says what is built in which order. Mockup: https://claude.ai/artifact/43NmPCdXVcXpwTaARvbb4A
+says what is built in which order.
 
 Agreed 2026-12-01.
 

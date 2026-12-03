@@ -5,11 +5,22 @@ upload a new version, test it or install it for good, restart, and confirm or re
 serial log shows what each board does. The Daisy Seed is not in it yet (it has no firmware update).
 *Copy selection* and *Copy whole log* under the log put it on the clipboard, e.g. for a bug report.
 
+## Before you start
+
+* The Zephyr workspace: `tools/zephyr_setup.sh` (see [Zephyr environment](platform_zephyr.md)). The app
+  runs in the repository's `.venv`, which has `smpclient` and `esptool`.
+* Tkinter for the window: `sudo apt install python3-tk`.
+* OpenOCD for flashing the Nucleo: `sudo apt install openocd` (the app runs `openocd` from the `PATH`).
+* The udev rules, for the fixed port names (`/dev/tty_nucleo_g0b1re`, `/dev/tty_arduino_nano_esp32`):
+  see [fixed port names](setup.md#fixed-port-names).
+* The boards attached to WSL (`usbipd attach`, see [Setup](setup.md)).
+
 ## 1. Build the demo builds
 
 A *demo build* is P02 for one board with a chosen version, *confirm mode* (who may confirm a new
-image: P02, the client – this app – or both) and signature (none, the demo key, P02's own key `signing-key.pem`, or another key). All of them have a 20 s time limit: if nobody confirms
-a test image within 20 s, the board restarts and the previous version comes back.
+image: P02, the client – this app – or both) and signature (`none`, `demo_key` or `other_key`). All
+of them have a 20 s time limit: if nobody confirms a test image within 20 s, the board restarts and
+the previous version comes back.
 
 ```bash
 tools/fw_update_demo/build_demo.sh all                # the list in demo_builds.conf, ~1–2 min each
@@ -18,9 +29,9 @@ tools/fw_update_demo/build_demo.sh nucleo 2.0.0 by_product demo_key
 tools/fw_update_demo/build_demo.sh nucleo 1.0.0 by_product none boot_wdt
 ```
 
-They land in `zephyr/app/build/<board>_v<version>_<mode>`, with `_demo_key`, `_p02_key` or `_other_key` at
-the end for a signed one, where the app finds them. The app's *Signature* column shows how each image is
-signed.
+They land in `zephyr/app/build/<board>_v<version>_<mode>`, e.g. `nucleo_g0b1re_v2.0.0_by_any`, with
+`_demo_key` or `_other_key` at the end for a signed one and `_boot_wdt` for one with MCUboot's
+watchdog, where the app finds them. The app's *Signature* column shows how each image is signed.
 
 Some demo builds give the same image hash, so a slot may name several (see [Known issues](#known-issues)).
 

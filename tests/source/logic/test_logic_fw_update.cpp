@@ -162,8 +162,8 @@ TEST(LogicFwUpdate, SelfTestBehaviourIsSkipByDefault)
     createLogic(factory, logic);
 
     const std::string output{sendCommand(factory, *logic, "status")};
-    EXPECT_TRUE(contains(output, "Self-test behaviour after next update: skip (demo: confirm by "
-                                 "hand, or the next reset reverts)\r\n"));
+    EXPECT_TRUE(contains(output, "Self-test behaviour after next update: skip (demo: confirm or "
+                                 "revert by hand, or the next reset reverts)\r\n"));
 }
 
 TEST(LogicFwUpdate, SelfTestSetsTheBehaviourShownInStatus)
@@ -182,7 +182,9 @@ TEST(LogicFwUpdate, SelfTestSetsTheBehaviourShownInStatus)
     output = sendCommand(factory, *logic, "status");
     EXPECT_TRUE(contains(output, "Self-test behaviour after next update: pass (demo)\r\n"));
 
-    sendCommand(factory, *logic, "selftest skip");
+    output = sendCommand(factory, *logic, "selftest skip");
+    EXPECT_TRUE(contains(output, "the self-test will not report (demo): confirm or revert by hand, "
+                                 "or the next reset reverts."));
     output = sendCommand(factory, *logic, "status");
     EXPECT_TRUE(contains(output, "Self-test behaviour after next update: skip (demo:"));
 }

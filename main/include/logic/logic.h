@@ -28,6 +28,15 @@
  *           period_length_ms (ms)
  *           current temperature (°C)
  * - hang → stops kicking the watchdog, as a hung program would, to test it: the system restarts
+ * - confirm → keeps the running firmware after an update
+ * - revert → goes back to the previous firmware while a new one is being tested
+ * - selftest pass|fail|skip → how the simulated self-test after the next update behaves
+ *
+ * When an update has started a new image as a test, Logic runs a simulated self-test: the stored
+ * self-test behaviour decides, after SelfTestDurationMs, whether it confirms the image (pass) or
+ * reverts it (fail); with skip it decides nothing, and someone confirms or reverts by hand, or the
+ * time limit or the next reset reverts. A real product would check here what it controls (that
+ * actuators move and the sensors see it, that connected devices answer); P02 has nothing to check.
  *
  * When the client requests a restart for a firmware update, Logic shuts down (LED off, blinking
  * stopped) and reports that it is ready; until the restart, commands are rejected.
@@ -83,6 +92,12 @@ private:
     void handleStore() noexcept;
     void handleHang() noexcept;
     void handleConfirm() noexcept;
+    void handleRevert() noexcept;
+    void printConfirmResult(driver::boot::ConfirmResult result) noexcept;
+    void startSelfTest() noexcept;
+    void finishSelfTest() noexcept;
+    void stopSelfTest() noexcept;
+    void revertToPrevious(const char* line) noexcept;
     void handleSelfTest(const std::string_view& args) noexcept;
     void printVersion(const driver::boot::Version& version) noexcept;
     void printSelfTestBehaviour() noexcept;
@@ -92,9 +107,9 @@ private:
     void shutDown() noexcept;
 
     /**
-     * How the self-test after the next update behaves (demo, the command 'selftest'): it passes and
-     * confirms the image, fails and reverts, or does not report, so the user confirms by hand or
-     * the next reset reverts.
+     * How the simulated self-test after the next update behaves (the command 'selftest'): it passes
+     * and confirms the image, fails and reverts, or is skipped, so someone confirms or reverts by
+     * hand, or the time limit or the next reset reverts.
      */
     enum class SelfTestBehaviour : std::uint8_t
     {
@@ -133,6 +148,12 @@ private:
     /** Blink period at start, and when no valid period is stored. */
     static constexpr std::uint16_t DefaultPeriodMs{1000U};
 
+    /**
+     * How long the simulated self-test runs before its result: long enough to see the new image
+     * run in the demo, and well within fuz's time limit for a decision in the demo builds (20 s).
+     */
+    static constexpr std::uint32_t SelfTestDurationMs{5000U};
+
     /** Valid range for the blink period; other values are rejected. */
     static constexpr std::uint16_t MinPeriodMs{50U};
     static constexpr std::uint16_t MaxPeriodMs{10000U};
@@ -142,15 +163,18 @@ private:
     bool myHung;                    // true after 'hang': the watchdog is no longer kicked
     bool myRestarting; // true after setReadyForRestart() went ahead: commands are rejected
     SelfTestBehaviour mySelfTestBehaviour; // The self-test after the next update ('selftest')
-    const char* myBoard;                   // Board, from the factory (printed by 'status')
-    const char* myBoardTarget;             // Board target, from the factory (printed by 'status')
-    const char* myPlatform; // ESP-IDF or Zephyr, from the factory (printed by 'status')
+    bool mySelfTestRunning;    // true while the simulated self-test waits for its result
+    const char* myBoard;       // Board, from the factory (printed by 'status')
+    const char* myBoardTarget; // Board target, from the factory (printed by 'status')
+    const char* myPlatform;    // ESP-IDF or Zephyr, from the factory (printed by 'status')
     std::unique_ptr<driver::serial::Interface> mySerialDriver; // Serial driver for communication
     std::unique_ptr<driver::gpio::Interface> myStatusLed; // Status LED (role GpioId::StatusLed)
     std::unique_ptr<driver::adc::Interface>
         myTempSensorAdc; // ADC for the temperature sensor (role AdcId::TempSensor)
     std::unique_ptr<driver::timer::Interface>
         myTimerDriver; // Timer driver for handling blinking timing
+    std::unique_ptr<driver::timer::Interface>
+        mySelfTestTimer; // When the simulated self-test gives its result
     std::unique_ptr<driver::tempsensor::Interface> myTempSensor; // TMP36 temperature sensor driver
     std::unique_ptr<driver::nvs::Interface>
         myNvsUserSettingsStorage; // NVS driver for non-volatile storage of Usersettings

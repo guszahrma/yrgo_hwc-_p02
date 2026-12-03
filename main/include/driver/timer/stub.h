@@ -70,6 +70,12 @@ public:
     bool timeout() noexcept override
     {
         if (!myStarted) { return false; }
+        if (myTimeoutSimulated)
+        {
+            myTimeoutSimulated = false;
+            myLastTime         = Clock::now();
+            return true;
+        }
 
         const auto currentTime = Clock::now();
         const auto elapsedMs =
@@ -99,11 +105,19 @@ public:
      */
     bool isRunning() const noexcept { return myStarted; }
 
+    /**
+     * @brief Let the period elapse at once, so a test does not wait for the host clock.
+     *
+     * The next call to timeout() returns true if the timer is running.
+     */
+    void simulateTimeout() noexcept { myTimeoutSimulated = true; }
+
 private:
     using Clock = std::chrono::steady_clock;
 
     Clock::time_point myLastTime;
     std::uint32_t myPeriodMs;
     bool myStarted;
+    bool myTimeoutSimulated{false}; // Set by simulateTimeout(), cleared by the next timeout()
 };
 } // namespace driver::timer

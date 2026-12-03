@@ -58,7 +58,12 @@ without it, west builds in `./build`, which belongs to ESP-IDF.
 **P02 boots through MCUboot** on every Zephyr board. `--sysbuild` builds MCUboot and P02 together
 (`zephyr/app/sysbuild.conf`), and `west flash` writes both: MCUboot at the start of the flash, P02 in
 `slot0_partition`. `-DBOARD_ROOT` is needed on the command line for our own boards (Nano, Daisy): sysbuild
-looks up the board before the app's `CMakeLists.txt` runs. There is no signature yet, only a hash check.
+looks up the board before the app's `CMakeLists.txt` runs.
+
+**P02's images are signed** (ECDSA P-256) with the key `signing-key.pem` at the repository root, and MCUboot
+starts only images signed with it. The key is not in the repository: ask a maintainer for it, and build with
+`-p always` after adding it. Without it, the build prints `P02: no signing key` and makes unsigned images,
+with an MCUboot that starts only unsigned ones: flash both, as `west flash` does.
 On the Nano and the Nucleo, MCUboot runs in swap using offset (`zephyr/app/Kconfig.sysbuild`), so it can
 roll an update back: see the [update demo](#update-demo).
 
@@ -263,7 +268,7 @@ restart keeps USB connected.
 | `zephyr/app/build/<board>/app/zephyr/zephyr.dts` | The final devicetree (board + overlays), with the source file of every line |
 | `zephyr/app/build/<board>/app/zephyr/zephyr.signed.bin`, `zephyr.elf` | P02 as MCUboot loads it (with its image header), ELF with symbols |
 | `zephyr/app/build/<board>/mcuboot/zephyr/zephyr.bin` | MCUboot |
-| `zephyr/app/sysbuild.conf`, `zephyr/app/Kconfig.sysbuild` | Sysbuild settings: for every board (MCUboot, no signature), and per board (the MCUboot mode) |
+| `zephyr/app/sysbuild.conf`, `zephyr/app/Kconfig.sysbuild` | Sysbuild settings: for every board (MCUboot), the signature (signed when `signing-key.pem` is there), and per board (the MCUboot mode) |
 | `zephyr/app/VERSION` | P02's version, written into the image header when it is signed |
 | `esptool --chip esp32s3 -p /dev/tty_arduino_nano_esp32 erase-flash` | Nano ESP32: erase the whole flash, including saved settings – e.g. after [switching from ESP-IDF](usage.md#switching-between-esp-idf-and-zephyr) |
 

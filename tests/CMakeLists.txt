@@ -36,6 +36,7 @@ set(TST_FILES
     source/logic/test_logic_settings.cpp
     source/logic/test_logic_fw_update.cpp
     source/logic/test_logic_restart.cpp
+    source/logic/test_logic_self_test.cpp
 )
 
 # Source files.

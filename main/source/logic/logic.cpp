@@ -26,6 +26,7 @@ Logic::Logic(driver::factory::Interface& factory) noexcept
     , myHung{false}                     // Kick the watchdog until 'hang'
     , myRestarting{false}               // Until a restart for a firmware update goes ahead
     , mySelfTestBehaviour{SelfTestBehaviour::Skip} // Until the stored one is loaded
+    , mySelfTestRunning{false}                     // Until startSelfTest() starts it
     , myBoard{factory.board()}
     , myBoardTarget{factory.boardTarget()}
     , myPlatform{factory.platform()}
@@ -39,6 +40,9 @@ Logic::Logic(driver::factory::Interface& factory) noexcept
     myTempSensor  = factory.createTempSensor(*myTempSensorAdc);
     myTimerDriver = factory.createTimer();
     myTimerDriver->stop(); // Blinking is off until 'blink on' or the stored settings start it
+    mySelfTestTimer = factory.createTimer();
+    mySelfTestTimer->stop(); // Started only if the image is being tested (startSelfTest())
+    mySelfTestTimer->setPeriod(SelfTestDurationMs);
     myNvsUserSettingsStorage = factory.createNvs("user_settings");
     myWatchdog               = factory.createWatchdog(driver::factory::WatchdogTimeoutMs);
     myBoot                   = factory.createBoot();
@@ -49,6 +53,7 @@ Logic::Logic(driver::factory::Interface& factory) noexcept
     }
 
     loadStoredUserSettings();
+    startSelfTest();
 }
 
 // --------------------------------------------------------------------------------
@@ -150,6 +155,8 @@ void Logic::step() noexcept
             handleStore();
         else if (cmd == "confirm")
             handleConfirm();
+        else if (cmd == "revert")
+            handleRevert();
         else if (cmd == "selftest")
             handleSelfTest(args);
         else
@@ -159,6 +166,11 @@ void Logic::step() noexcept
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(sleepDuration_ms));
     }
+
+    // The simulated self-test gives its result once its time has passed. Not after 'hang': a hung
+    // program must not confirm, the watchdog's restart reverts instead. Not while waiting for a
+    // restart either: shutDown() has stopped it.
+    if (!myHung && mySelfTestRunning && mySelfTestTimer->timeout()) { finishSelfTest(); }
 
     // Blinking: toggle the LED each time the blink period has elapsed. timeout() is only true while
     // the timer is running, i.e. after 'blink on'.
@@ -186,6 +198,8 @@ void Logic::handleHelp() noexcept
     if (myBoot->isUpdateSupported())
     {
         mySerialDriver->print("  confirm  (keeps the running firmware after an update)\r\n"
+                              "  revert  (goes back to the previous firmware while a new one is "
+                              "being tested)\r\n"
                               "  selftest pass|fail|skip  (demo: how the self-test after the next "
                               "update behaves; save with 'store')\r\n");
     }
@@ -350,7 +364,17 @@ void Logic::handleConfirm() noexcept
         return;
     }
 
-    switch (myBoot->confirm())
+    const driver::boot::ConfirmResult result{myBoot->confirm()};
+
+    // Decided by hand: the simulated self-test has nothing left to decide
+    if (mySelfTestRunning && myBoot->isConfirmed()) { stopSelfTest(); }
+    printConfirmResult(result);
+}
+
+// --------------------------------------------------------------------------------
+void Logic::printConfirmResult(const driver::boot::ConfirmResult result) noexcept
+{
+    switch (result)
     {
         case driver::boot::ConfirmResult::Confirmed:
             mySerialDriver->print("Firmware ");
@@ -373,6 +397,104 @@ void Logic::handleConfirm() noexcept
             mySerialDriver->print(
                 " is still being tested, the previous version comes back at the next reset\r\n");
             break;
+    }
+}
+
+// --------------------------------------------------------------------------------
+void Logic::handleRevert() noexcept
+{
+    mySerialDriver->print("\r\nHandling 'revert' command...\r\n");
+
+    if (!myBoot->isUpdateSupported())
+    {
+        mySerialDriver->print("Firmware update not supported on this board\r\n");
+        return;
+    }
+    if (myBoot->isConfirmed())
+    {
+        mySerialDriver->print("Firmware ");
+        printVersion(myBoot->version());
+        mySerialDriver->print(" is confirmed: nothing to go back to\r\n");
+        return;
+    }
+    revertToPrevious("Reverting: restarting, the previous version comes back\r\n");
+}
+
+// --------------------------------------------------------------------------------
+void Logic::startSelfTest() noexcept
+{
+    // Only an image started as a test after an update is tested
+    if (!myBoot->isUpdateSupported() || myBoot->isConfirmed()) { return; }
+
+    if (SelfTestBehaviour::Skip == mySelfTestBehaviour)
+    {
+        mySerialDriver->print("Self-test skipped: confirm or revert by hand, or the next reset "
+                              "reverts\r\n");
+        return;
+    }
+
+    char line[OutputLineSize]{};
+    std::snprintf(line, sizeof(line), "Self-test running (simulated): %s in %u s\r\n",
+                  (SelfTestBehaviour::Pass == mySelfTestBehaviour) ? "passes" : "fails",
+                  static_cast<unsigned>(SelfTestDurationMs / 1000U));
+    mySerialDriver->print(line);
+    mySelfTestRunning = true;
+    mySelfTestTimer->start();
+}
+
+// --------------------------------------------------------------------------------
+void Logic::finishSelfTest() noexcept
+{
+    stopSelfTest();
+
+    // Confirmed meanwhile, e.g. by the client over SMP: already decided
+    if (myBoot->isConfirmed())
+    {
+        mySerialDriver->print("\r\nSelf-test stopped: the firmware is already confirmed\r\n");
+        return;
+    }
+
+    if (SelfTestBehaviour::Pass == mySelfTestBehaviour)
+    {
+        const driver::boot::ConfirmResult result{myBoot->confirm()};
+
+        // Where only the client may confirm, waiting for it is the expected outcome, not an error
+        if (driver::boot::ConfirmResult::NotAllowed == result)
+        {
+            mySerialDriver->print(
+                "\r\nSelf-test passed (simulated): only the client may confirm on "
+                "this board, waiting for it\r\n");
+            return;
+        }
+        mySerialDriver->print("\r\nSelf-test passed (simulated)\r\n");
+        printConfirmResult(result);
+    }
+    else
+    {
+        revertToPrevious("\r\nSelf-test failed: restarting, the previous version comes back\r\n");
+    }
+}
+
+// --------------------------------------------------------------------------------
+void Logic::stopSelfTest() noexcept
+{
+    mySelfTestRunning = false;
+    mySelfTestTimer->stop();
+}
+
+// --------------------------------------------------------------------------------
+void Logic::revertToPrevious(const char* const line) noexcept
+{
+    // The line first: the restart comes before the main loop could print anything more
+    mySerialDriver->print(line);
+    shutDown();
+
+    // Returns only if the image was not reverted (on the board; the stub returns either way)
+    if (!myBoot->revert())
+    {
+        mySerialDriver->print("Revert not possible: the previous version cannot be started, "
+                              "continuing with the stored settings\r\n");
+        loadStoredUserSettings();
     }
 }
 
@@ -403,7 +525,7 @@ void Logic::handleSelfTest(const std::string_view& args) noexcept
     {
         mySelfTestBehaviour = SelfTestBehaviour::Skip;
         mySerialDriver->print("After the next update, the self-test will not report (demo): "
-                              "confirm by hand, or the next reset reverts.");
+                              "confirm or revert by hand, or the next reset reverts.");
     }
     else
     {
@@ -429,7 +551,7 @@ void Logic::printSelfTestBehaviour() noexcept
     mySerialDriver->print("Self-test behaviour after next update: ");
     mySerialDriver->print(selfTestName(mySelfTestBehaviour));
     mySerialDriver->print(SelfTestBehaviour::Skip == mySelfTestBehaviour
-                              ? " (demo: confirm by hand, or the next reset reverts)\r\n"
+                              ? " (demo: confirm or revert by hand, or the next reset reverts)\r\n"
                               : " (demo)\r\n");
 }
 
@@ -534,6 +656,7 @@ void Logic::prepareForRestart() noexcept
         mySerialDriver->print("Restart declined (too late): firmware not changed, continuing with "
                               "the stored settings\r\n");
         loadStoredUserSettings();
+        startSelfTest(); // shutDown() stopped it; the image is still being tested
     }
 }
 
@@ -554,6 +677,7 @@ void Logic::waitForRestart() noexcept
 // --------------------------------------------------------------------------------
 void Logic::shutDown() noexcept
 {
+    stopSelfTest(); // A restart is coming: the self-test is not finished
     myTimerDriver->stop();
     myBlinkState = false;
     myStatusLed->write(false);

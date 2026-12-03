@@ -151,12 +151,13 @@ public:
      *
      * Nothing restarts: the call is only counted.
      *
-     * @return False if the image is already confirmed, true where the board would restart
+     * @return False if the image is already confirmed or the revert is made to fail (see
+     *         simulateRevertFails()), true where the board would restart
      */
     bool revert() noexcept override
     {
         ++myRevertCount;
-        return !myConfirmed;
+        return !myConfirmed && !myRevertFails;
     }
 
     /**
@@ -231,6 +232,14 @@ public:
     std::uint32_t setReadyForRestartCount() const noexcept { return mySetReadyForRestartCount; }
 
     /**
+     * @brief Choose whether revert() fails for an image that is not confirmed, as when there is no
+     *        previous image to go back to
+     *
+     * @param[in] fails True if revert() returns false, false otherwise (the default)
+     */
+    void simulateRevertFails(const bool fails) noexcept { myRevertFails = fails; }
+
+    /**
      * @brief Get the number of calls to revert()
      *
      * @return The number of calls to revert(), also those made when already confirmed
@@ -278,5 +287,8 @@ private:
 
     /** Number of calls to revert() */
     std::uint32_t myRevertCount;
+
+    /** True if revert() fails for an image that is not confirmed */
+    bool myRevertFails{false};
 };
 } // namespace driver::boot

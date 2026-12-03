@@ -23,6 +23,7 @@ Then type:
 | `status` | Show the board, board target and platform (ESP-IDF or Zephyr), the firmware, blink state, period and temperature. The firmware lines: see [Firmware update](#firmware-update) |
 | `store` | Save blink state, period and the self-test behaviour to non-volatile storage (loaded at startup) |
 | `confirm` | Keep the running firmware after an update. Only on boards with firmware update |
+| `revert` | Go back to the previous firmware while a new one is being tested: P02 shuts down and the board restarts. Only on boards with firmware update |
 | `selftest pass\|fail\|skip` | Demo: choose how the self-test after the next update behaves. Only on boards with firmware update |
 | `hang` | Test the [watchdog](#watchdog): the program stops kicking it, as if it had hung, and the board restarts |
 
@@ -38,7 +39,7 @@ On the Nucleo-G0B1RE and the Arduino Nano ESP32 with Zephyr, P02 will be updated
 ```
 Firmware: v1.0.0+0 (confirmed)
 Second slot: v2.0.0+0 (test at next reset)
-Self-test behaviour after next update: skip (demo: confirm by hand, or the next reset reverts)
+Self-test behaviour after next update: skip (demo: confirm or revert by hand, or the next reset reverts)
 ```
 
 * `(confirmed)`: the running firmware is kept after a reset. After an update it reads `(not confirmed:
@@ -47,8 +48,24 @@ Self-test behaviour after next update: skip (demo: confirm by hand, or the next 
   or `empty`.
 * `Self-test behaviour after next update`: what the new version does when it starts as a test (a demo,
   set with `selftest`): `pass` keeps it, `fail` goes back to the previous version, `skip` leaves it to
-  you: `confirm`, or reset to go back. `skip` is the default, so nothing is kept unless you choose it.
-  Run `store` before the update: the new version reads the saved value.
+  you: `confirm`, `revert`, or reset to go back. `skip` is the default, so nothing is kept unless you
+  choose it. Run `store` before the update: the new version reads the saved value.
+
+The self-test is simulated: a real product would check here what it controls (that its motors or gates
+move and its sensors see it, that connected devices answer), and P02 has nothing like that. When a new
+version starts as a test, P02 prints
+
+```
+Self-test running (simulated): passes in 5 s
+```
+
+(`fails in 5 s` with `fail`), and 5 s later either `Self-test passed (simulated)` and keeps the new
+version, or `Self-test failed: restarting, the previous version comes back` and restarts. With `skip` it
+prints `Self-test skipped: confirm or revert by hand, or the next reset reverts` and decides nothing. A
+`confirm` or `revert` within the 5 s decides at once, and the self-test stops. Where only the update tool
+may confirm (a build with the confirm mode `by_client`), a passed self-test prints `Self-test passed
+(simulated): only the client may confirm on this board, waiting for it`. After `hang` the self-test gives
+no result: a hung program does not confirm, and the watchdog's restart brings the previous version back.
 
 When the update tool on the PC asks the board to restart (`smpmgr os reset`), P02 first shuts down:
 it turns the LED off, stops blinking and prints
@@ -66,7 +83,7 @@ right after "Ready for restart" it stops kicking the [watchdog](#watchdog). Norm
 restart happens before the watchdog's timeout; if it does not, the watchdog restarts the board instead.
 
 On the Daisy Seed and on ESP-IDF there is no firmware update: `status` shows `Firmware update: not
-supported`, and `confirm` and `selftest` say so too.
+supported`, and `confirm`, `revert` and `selftest` say so too.
 
 ## Watchdog
 

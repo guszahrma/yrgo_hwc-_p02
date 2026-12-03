@@ -6,6 +6,7 @@
 #include <cassert>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "driver/adc/stub.h"
 #include "driver/boot/stub.h"
@@ -123,6 +124,23 @@ public:
     { myNvsPreset[key] = value; }
 
     /**
+     * @brief Choose the state of the boot stub that createBoot() creates from now on, as the
+     *        bootloader would leave it at a start.
+     *
+     *        Call it before creating Logic, which creates the boot stub in its constructor and
+     *        decides there whether to run the self-test.
+     *
+     * @param[in] confirmed True if the running image is confirmed (the default), false if it was
+     *                      just started as a test.
+     * @param[in] updateSupported True if the board can be updated (the default).
+     */
+    void presetBoot(const bool confirmed, const bool updateSupported = true) noexcept
+    {
+        myBootConfirmed       = confirmed;
+        myBootUpdateSupported = updateSupported;
+    }
+
+    /**
      * @brief Create a stub serial driver.
      *
      * @return unique pointer to the stub serial driver.
@@ -158,7 +176,7 @@ public:
     std::unique_ptr<driver::timer::Interface> createTimer() noexcept override
     {
         auto timer{std::make_unique<driver::timer::Stub>()};
-        myTimer = timer.get(); // Logic owns the stub; keep a pointer for the tests
+        myTimers.push_back(timer.get()); // Logic owns the stub; keep a pointer for the tests
         return timer;
     }
 
@@ -184,7 +202,9 @@ public:
      */
     std::unique_ptr<driver::boot::Interface> createBoot() noexcept override
     {
-        auto boot{std::make_unique<driver::boot::Stub>()};
+        auto boot{std::make_unique<driver::boot::Stub>(
+            driver::boot::Version{1U, 0U, 0U, 0U}, myBootConfirmed, false, driver::boot::Version{},
+            myBootUpdateSupported)};
         myBoot = boot.get(); // Logic owns the stub; keep a pointer for the tests
         return boot;
     }
@@ -266,14 +286,18 @@ public:
     }
 
     /**
-     * @brief The timer stub created by createTimer().
+     * @brief A timer stub created by createTimer(), in the order they were created.
+     *
+     * Logic creates the blink timer first (0), then the self-test timer (1).
+     *
+     * @param[in] index Which timer, counted from 0 in the order of creation.
      *
      * @return reference to the timer stub.
      */
-    driver::timer::Stub& timer() noexcept
+    driver::timer::Stub& timer(const std::size_t index = 0U) noexcept
     {
-        assert(nullptr != myTimer && "createTimer() has not been called");
-        return *myTimer;
+        assert(index < myTimers.size() && "createTimer() has not been called that often");
+        return *myTimers[index];
     }
 
     /**
@@ -310,11 +334,15 @@ private:
     driver::nvs::Stub* myNvs{nullptr};
     driver::serial::Stub* mySerial{nullptr};
     driver::tempsensor::Stub* myTempSensor{nullptr};
-    driver::timer::Stub* myTimer{nullptr};
+    std::vector<driver::timer::Stub*> myTimers{};
     driver::watchdog::Stub* myWatchdog{nullptr};
     driver::boot::Stub* myBoot{nullptr};
 
     /** Strings put into every NVS stub that createNvs() creates (see presetNvsString()). */
     std::map<std::string, std::string> myNvsPreset{};
+
+    /** The boot stub's state at creation (see presetBoot()). */
+    bool myBootConfirmed{true};
+    bool myBootUpdateSupported{true};
 };
 } // namespace driver::factory

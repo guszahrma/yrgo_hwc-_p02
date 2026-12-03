@@ -246,8 +246,16 @@ class Worker:
         self.loop.run_forever()
 
     def do(self, board: str, coro_fn) -> None:
-        """Runs coro_fn(session) in the worker's loop."""
-        asyncio.run_coroutine_threadsafe(coro_fn(self.sessions[board]), self.loop)
+        """Runs coro_fn(session) in the worker's loop; an exception it raises is shown in the log."""
+        session = self.sessions[board]
+        future = asyncio.run_coroutine_threadsafe(coro_fn(session), self.loop)
+
+        def report(done) -> None:
+            if not done.cancelled() and done.exception() is not None:
+                e = done.exception()
+                session.log("·", f"failed: {type(e).__name__}: {e}")
+
+        future.add_done_callback(report)
 
 
 # --------------------------------------------------------------------------------------------------

@@ -120,7 +120,7 @@ resume() {
     for i in "${!dirs[@]}"; do
         # -n: no password prompt at the end; if sudo has expired, the guard resumes the runner
         if sudo -n rm -f "$STATE_DIR/$(basename "${dirs[$i]}").paused" 2> /dev/null; then
-            if ${was_active[$i]}; then
+            if $was_active && [[ -e "$port" ]]; then
                 sudo -n systemctl start "${services[$i]}" && echo "Runner started again: ${services[$i]}"
             fi
         else

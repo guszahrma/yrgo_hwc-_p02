@@ -24,7 +24,7 @@ while read -r port dir service _; do
     missing="$STATE_DIR/$(basename "$dir").missing_since"
     paused="$STATE_DIR/$(basename "$dir").paused"
 
-    # Paused by tools/hil/runner_tio.sh: leave the runner alone while that script (its PID) runs
+    # Paused by tools/hil/runner_pause.sh: leave the runner alone while that script (its PID) runs
     if [[ -f "$paused" ]]; then
         kill -0 "$(<"$paused")" 2>/dev/null && continue
         echo "pause of $service ended without cleanup: resuming"

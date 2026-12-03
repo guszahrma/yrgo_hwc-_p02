@@ -10,10 +10,8 @@
 #
 # <board> is nucleo or nano; <mode> is at_boot, by_product, by_client or by_any (fuz's FUZ_CONFIRM);
 # <signature> is none (the default: MCUboot checks only the hash), demo_key (ECDSA P-256 with MCUboot's
-# public test key, and MCUboot checks the signature), p02_key (ECDSA P-256 with P02's own key,
-# signing-key.pem at the repository root, or at the main worktree's root when run from another
-# worktree) or other_key (signed with a key of its own, zephyr/app/build/demo_other_key.pem, made the
-# first time; MCUboot from a demo_key or p02_key build refuses it).
+# public test key, and MCUboot checks the signature) or other_key (signed with a key of its own,
+# zephyr/app/build/demo_other_key.pem, made the first time; MCUboot from a demo_key build refuses it).
 # <bootloader> is plain (the default) or boot_wdt: MCUboot starts the board's watchdog (watchdog0)
 # before it starts the image, so an image that hangs before P02 starts the watchdog is restarted and
 # reverted too (an image for another board, for example).
@@ -31,7 +29,7 @@ TIMEOUT_MS=20000
 BOOT_WDT_MS=10000
 
 usage() {
-    sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
@@ -58,19 +56,9 @@ build_one() {
     esac
     case "$signature" in
         none) ;;
-        demo_key | p02_key | other_key)
+        demo_key | other_key)
             local key="$ZEPHYR_BASE/../bootloader/mcuboot/root-ec-p256.pem"
-            if [[ "$signature" == p02_key ]]; then
-                key="$root/signing-key.pem"
-                if [[ ! -f "$key" ]]; then
-                    # Not committed: a second worktree finds it in the main one
-                    key="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/../signing-key.pem"
-                fi
-                if [[ ! -f "$key" ]]; then
-                    echo "error: p02_key: no signing-key.pem at the repository root (ask a maintainer for it)" >&2
-                    return 1
-                fi
-            elif [[ "$signature" == other_key ]]; then
+            if [[ "$signature" == other_key ]]; then
                 key="$root/zephyr/app/build/demo_other_key.pem"
                 if [[ ! -f "$key" ]]; then
                     mkdir -p "$(dirname "$key")"
@@ -82,7 +70,7 @@ build_one() {
             suffix="_$signature"
             ;;
         *)
-            echo "error: unknown signature '$signature' (none, demo_key, p02_key or other_key)" >&2
+            echo "error: unknown signature '$signature' (none, demo_key or other_key)" >&2
             return 1
             ;;
     esac

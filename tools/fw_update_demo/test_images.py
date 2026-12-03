@@ -75,10 +75,10 @@ class TestImage(unittest.TestCase):
             path.write_bytes(image)
             self.assertEqual(load_candidate(path).signature, "key 11111111")
             demo = write_build(Path(tmp), "demo", 'CONFIG_MCUBOOT_SIGNATURE_KEY_FILE="/x/root-ec-p256.pem"\n', image)
-            self.assertEqual(load_candidate(demo).signature, "demo key")
+            self.assertEqual(load_candidate(demo).signature, "demo_key")
             other = write_build(Path(tmp), "other", 'CONFIG_MCUBOOT_SIGNATURE_KEY_FILE="/b/demo_other_key.pem"\n', image)
-            self.assertEqual(load_candidate(other).signature, "demo_other_key")
-            self.assertEqual(load_candidate(write_build(Path(tmp), "none", "", fake_image())).signature, "unsigned")
+            self.assertEqual(load_candidate(other).signature, "other_key")
+            self.assertEqual(load_candidate(write_build(Path(tmp), "none", "", fake_image())).signature, "none")
 
     def test_bootloader(self):
         unsigned = fake_image()
@@ -90,7 +90,7 @@ class TestImage(unittest.TestCase):
             )
         self.assertIn("checks no signature", bootloader([Slot(0, "1.0.0", HASH, active=True)], [a, b]))
         guess = bootloader([Slot(0, "1.0.0", bytes(32), active=True)], [a, b])
-        self.assertIn("probably checks signatures (demo key)", guess)
+        self.assertIn("probably checks signatures (demo_key)", guess)
         self.assertIn("v1_demo_key", guess)
         self.assertIn("unknown", bootloader([Slot(0, "1.0.0", b"\x99" * 32)], [a, b]))
         self.assertIn("unknown", bootloader([], [a, b]))

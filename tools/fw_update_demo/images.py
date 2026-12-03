@@ -21,6 +21,7 @@ TLV_SIGNATURES = (0x20, 0x22, 0x23, 0x24)
 
 # MCUboot's own test key, which the demo builds sign with (public: for demos only)
 DEMO_KEY_FILE = "root-ec-p256.pem"
+OTHER_KEY_FILE = "demo_other_key.pem"  # made by build_demo.sh
 
 # fuz's confirm modes, by the Kconfig symbol that selects each
 CONFIRM_MODES = ("at_boot", "by_product", "by_client", "by_any")
@@ -88,10 +89,12 @@ def read_key_hash(image: bytes) -> bytes | None:
 
 
 def key_name(key_file: str | None, key_hash: bytes) -> str:
-    """A short name for the key an image is signed with: "demo key", the key file's name, or its hash."""
+    """A short name for the key an image is signed with: demo_key or other_key (build_demo.sh's names),
+    the key file's name, or its hash."""
     if key_file:
         name = Path(key_file).name
-        return "demo key" if name == DEMO_KEY_FILE else Path(name).stem
+        known = {DEMO_KEY_FILE: "demo_key", OTHER_KEY_FILE: "other_key"}
+        return known.get(name, Path(name).stem)
     return f"key {key_hash[:4].hex()}" if key_hash else "signed"
 
 
@@ -126,7 +129,7 @@ class Candidate:
     board_target: str | None = None  # CONFIG_BOARD_TARGET, from the build's .config
     mode: str | None = None  # the confirm mode, from the build's .config
     timeout_ms: int | None = None  # fuz's time limit for confirming, 0 = none
-    signature: str = "unsigned"  # "unsigned", or the key it is signed with ("demo key")
+    signature: str = "none"  # "none", or the key it is signed with ("demo_key")
 
     @property
     def short_hash(self) -> str:
@@ -144,7 +147,7 @@ def load_candidate(path: Path) -> Candidate:
         sha256=read_sha256(image),
         size=len(image),
         name=path.name,
-        signature="unsigned" if key_hash is None else key_name(None, key_hash),
+        signature="none" if key_hash is None else key_name(None, key_hash),
     )
     # <build>/app/zephyr/zephyr.signed.bin: the app's .config is next to it
     config = path.parent / ".config"
@@ -163,7 +166,7 @@ def load_candidate(path: Path) -> Candidate:
             mode=confirm_mode(kconfig),
             timeout_ms=int(timeout) if timeout is not None else None,
             signature=(
-                "unsigned"
+                "none"
                 if key_hash is None
                 else key_name(kconfig.get("CONFIG_MCUBOOT_SIGNATURE_KEY_FILE"), key_hash)
             ),
@@ -263,7 +266,7 @@ def bootloader(slots: list[Slot], candidates: list[Candidate], flashed: str | No
     if flashed is not None:
         build = next((c for c in candidates if c.name == flashed), None)
         if build is not None:
-            check = "checks no signature" if build.signature == "unsigned" else f"checks signatures ({build.signature})"
+            check = "checks no signature" if build.signature == "none" else f"checks signatures ({build.signature})"
             return f"Bootloader: {check},\nflashed by this app with {build.name}"
     running = next((s for s in slots if s.slot == 0), None)
     if running is None:
@@ -275,7 +278,7 @@ def bootloader(slots: list[Slot], candidates: list[Candidate], flashed: str | No
     if len(signatures) > 1:
         # The same hash signed and unsigned: whether a signature is there cannot be told over SMP
         return "Bootloader: unknown (slot 0's hash fits demo builds\nboth signed and unsigned)"
-    if signatures == {"unsigned"}:
+    if signatures == {"none"}:
         return "Bootloader: checks no signature (it starts an unsigned image)"
     return (
         f"Bootloader: probably checks signatures ({found[0].signature}),\n"

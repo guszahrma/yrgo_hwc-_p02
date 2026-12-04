@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from smp.error import MGMT_ERR
 from smpclient import SMPClient
 from smpclient.exceptions import SMPUploadError
 from smpclient.generics import error, success
@@ -61,7 +62,15 @@ def _error_text(response: object) -> str:
     if err is not None:
         return f"group {getattr(err, 'group', '?')}, rc {getattr(err, 'rc', '?')}"
     rc = getattr(response, "rc", "?")
-    return f"rc {rc}"
+    return f"rc {rc}{_mgmt_err_name(rc)}"
+
+
+def _mgmt_err_name(rc: object) -> str:
+    """mcumgr's name for a version 1 error code, e.g. ': busy' for 10 (MGMT_ERR_EBUSY), or ''."""
+    try:
+        return ": " + MGMT_ERR(rc).name.removeprefix("E").lower()
+    except ValueError:
+        return ""
 
 
 class SmpLink:

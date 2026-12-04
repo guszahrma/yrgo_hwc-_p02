@@ -1,6 +1,7 @@
 /**
  * @brief Unit tests for logic::Logic's firmware update commands and lines (step A1): the firmware
- *        lines in 'status', 'confirm', 'selftest' and 'help', with and without firmware update.
+ *        lines in 'status', 'confirm', 'selftest', 'restart' and 'help', with and without
+ *        firmware update.
  */
 #include <memory>
 #include <string>
@@ -253,6 +254,104 @@ TEST(LogicFwUpdate, UnknownStoredSelfTestBehaviourGivesSkip)
     EXPECT_TRUE(contains(output, "Self-test behaviour after next update: skip (demo:"));
 }
 
+// ---------------------------------------------------------------------------- restart
+
+TEST(LogicFwUpdate, RestartBehaviourIsAutoConfirmByDefault)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createLogic(factory, logic);
+
+    const std::string output{sendCommand(factory, *logic, "status")};
+    EXPECT_TRUE(contains(output, "Restart request behaviour: auto-confirm (demo)\r\n"));
+}
+
+TEST(LogicFwUpdate, RestartSetsTheBehaviourShownInStatus)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createLogic(factory, logic);
+
+    std::string output{sendCommand(factory, *logic, "restart user-confirm")};
+    EXPECT_TRUE(contains(output, "A restart request waits for 'ready' (demo)"));
+    EXPECT_TRUE(contains(output, "Save with 'store' to keep it after a reset\r\n"));
+    output = sendCommand(factory, *logic, "status");
+    EXPECT_TRUE(contains(output, "Restart request behaviour: user-confirm (demo: type 'ready' when "
+                                 "a restart is requested)\r\n"));
+
+    output = sendCommand(factory, *logic, "restart auto-confirm");
+    EXPECT_TRUE(contains(output, "A restart request is confirmed at once (demo)"));
+    output = sendCommand(factory, *logic, "status");
+    EXPECT_TRUE(contains(output, "Restart request behaviour: auto-confirm (demo)\r\n"));
+}
+
+TEST(LogicFwUpdate, RestartWithAWrongArgumentPrintsUsageAndKeepsTheBehaviour)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createLogic(factory, logic);
+    sendCommand(factory, *logic, "restart user-confirm");
+
+    for (const char* command : {"restart", "restart now", "restart auto-confirm now"})
+    {
+        const std::string output{sendCommand(factory, *logic, command)};
+        EXPECT_TRUE(contains(output, "Usage: restart auto-confirm|user-confirm\r\n")) << command;
+    }
+    const std::string output{sendCommand(factory, *logic, "status")};
+    EXPECT_TRUE(contains(output, "Restart request behaviour: user-confirm (demo:"));
+}
+
+TEST(LogicFwUpdate, RestartAndReadyWithoutFirmwareUpdateAreRefused)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createLogic(factory, logic);
+    factory.boot().simulateUpdateSupported(false);
+
+    std::string output{sendCommand(factory, *logic, "restart user-confirm")};
+    EXPECT_TRUE(contains(output, "Firmware update not supported on this board\r\n"));
+    EXPECT_FALSE(contains(output, "Save with 'store'"));
+    output = sendCommand(factory, *logic, "ready");
+    EXPECT_TRUE(contains(output, "Firmware update not supported on this board\r\n"));
+}
+
+TEST(LogicFwUpdate, StoreSavesTheRestartBehaviour)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createLogic(factory, logic);
+
+    sendCommand(factory, *logic, "restart user-confirm");
+    sendCommand(factory, *logic, "store");
+
+    std::string restart{};
+    ASSERT_TRUE(factory.nvs().getString("restart", restart));
+    EXPECT_EQ("user-confirm", restart);
+}
+
+TEST(LogicFwUpdate, StoredRestartBehaviourIsLoaded)
+{
+    driver::factory::Stub factory{};
+    factory.presetNvsString("restart", "user-confirm");
+    std::unique_ptr<logic::Logic> logic{};
+    const std::string started{createLogic(factory, logic)};
+    EXPECT_TRUE(contains(started, "Restart request behaviour: user-confirm (demo:"));
+
+    const std::string output{sendCommand(factory, *logic, "status")};
+    EXPECT_TRUE(contains(output, "Restart request behaviour: user-confirm (demo:"));
+}
+
+TEST(LogicFwUpdate, UnknownStoredRestartBehaviourGivesAutoConfirm)
+{
+    driver::factory::Stub factory{};
+    factory.presetNvsString("restart", "maybe");
+    std::unique_ptr<logic::Logic> logic{};
+    createLogic(factory, logic);
+
+    const std::string output{sendCommand(factory, *logic, "status")};
+    EXPECT_TRUE(contains(output, "Restart request behaviour: auto-confirm (demo)\r\n"));
+}
+
 // ---------------------------------------------------------------------------- help
 
 TEST(LogicFwUpdate, HelpListsConfirmAndSelfTest)
@@ -264,6 +363,8 @@ TEST(LogicFwUpdate, HelpListsConfirmAndSelfTest)
     const std::string output{sendCommand(factory, *logic, "help")};
     EXPECT_TRUE(contains(output, "  confirm  (keeps the running firmware after an update)\r\n"));
     EXPECT_TRUE(contains(output, "  selftest pass|fail|skip  ("));
+    EXPECT_TRUE(contains(output, "  restart auto-confirm|user-confirm  ("));
+    EXPECT_TRUE(contains(output, "  ready  ("));
 }
 
 TEST(LogicFwUpdate, HelpWithoutFirmwareUpdateLeavesConfirmAndSelfTestOut)
@@ -276,5 +377,7 @@ TEST(LogicFwUpdate, HelpWithoutFirmwareUpdateLeavesConfirmAndSelfTestOut)
     const std::string output{sendCommand(factory, *logic, "help")};
     EXPECT_FALSE(contains(output, "  confirm"));
     EXPECT_FALSE(contains(output, "  selftest"));
+    EXPECT_FALSE(contains(output, "  restart"));
+    EXPECT_FALSE(contains(output, "  ready"));
     EXPECT_TRUE(contains(output, "  hang  ("));
 }

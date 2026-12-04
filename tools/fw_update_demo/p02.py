@@ -28,6 +28,7 @@ BOARDS = (
 STARTED = "Loading stored user settings..."
 
 _SELF_TEST = re.compile(r"^Self-test behaviour after next update: (pass|fail|skip)\b")
+_RESTART = re.compile(r"^Restart request behaviour: (auto-confirm|user-confirm)\b")
 
 
 def is_start(line: str) -> bool:
@@ -38,4 +39,10 @@ def is_start(line: str) -> bool:
 def self_test_behaviour(line: str) -> str | None:
     """The self-test behaviour from a line of 'status' or P02's start, or None."""
     found = _SELF_TEST.match(line.strip())
+    return found.group(1) if found else None
+
+
+def restart_behaviour(line: str) -> str | None:
+    """The restart request behaviour from a line of 'status' or P02's start, or None."""
+    found = _RESTART.match(line.strip())
     return found.group(1) if found else None

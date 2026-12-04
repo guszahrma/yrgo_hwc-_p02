@@ -31,6 +31,9 @@
  * - confirm → keeps the running firmware after an update
  * - revert → goes back to the previous firmware while a new one is being tested
  * - selftest pass|fail|skip → how the simulated self-test after the next update behaves
+ * - restart auto-confirm|user-confirm → whether a restart request is confirmed at once or waits
+ *   for 'ready'
+ * - ready → confirms a waiting restart request: shuts down and lets the restart go ahead
  *
  * When an update has started a new image as a test, Logic runs a simulated self-test: the stored
  * self-test behaviour decides, after SelfTestDurationMs, whether it confirms the image (pass) or
@@ -39,7 +42,9 @@
  * actuators move and the sensors see it, that connected devices answer); P02 has nothing to check.
  *
  * When the client requests a restart for a firmware update, Logic shuts down (LED off, blinking
- * stopped) and reports that it is ready; until the restart, commands are rejected.
+ * stopped) and reports that it is ready; until the restart, commands are rejected. With the stored
+ * restart request behaviour user-confirm, it waits for 'ready' instead and runs as before; without
+ * 'ready' in time, the client is answered busy and there is no restart.
  */
 
 namespace logic
@@ -99,8 +104,13 @@ private:
     void stopSelfTest() noexcept;
     void revertToPrevious(const char* line) noexcept;
     void handleSelfTest(const std::string_view& args) noexcept;
+    void handleRestart(const std::string_view& args) noexcept;
+    void handleReady() noexcept;
     void printVersion(const driver::boot::Version& version) noexcept;
     void printSelfTestBehaviour() noexcept;
+    void printRestartBehaviour() noexcept;
+    void checkRestartRequest() noexcept;
+    void printRestartPurpose(const char* lead) noexcept;
     void loadStoredUserSettings() noexcept;
     void prepareForRestart() noexcept;
     void waitForRestart() noexcept;
@@ -120,6 +130,19 @@ private:
 
     /** The name of a self-test behaviour, as stored in NVS and typed after 'selftest'. */
     static const char* selfTestName(SelfTestBehaviour behaviour) noexcept;
+
+    /**
+     * What happens when the client requests a restart (the command 'restart'): Logic confirms it
+     * at once (shuts down and reports ready), or waits for someone to type 'ready'.
+     */
+    enum class RestartBehaviour : std::uint8_t
+    {
+        AutoConfirm,
+        UserConfirm,
+    };
+
+    /** The name of a restart request behaviour, as stored in NVS and typed after 'restart'. */
+    static const char* restartName(RestartBehaviour behaviour) noexcept;
 
     /** One line of input from the serial port, including the terminating '\0'. */
     static constexpr std::size_t InputLineSize{64U};
@@ -163,6 +186,8 @@ private:
     bool myHung;                    // true after 'hang': the watchdog is no longer kicked
     bool myRestarting; // true after setReadyForRestart() went ahead: commands are rejected
     SelfTestBehaviour mySelfTestBehaviour; // The self-test after the next update ('selftest')
+    RestartBehaviour myRestartBehaviour;   // What a restart request does ('restart')
+    bool myRestartWaiting;     // true while a restart request waits for 'ready' (user-confirm)
     bool mySelfTestRunning;    // true while the simulated self-test waits for its result
     const char* myBoard;       // Board, from the factory (printed by 'status')
     const char* myBoardTarget; // Board target, from the factory (printed by 'status')

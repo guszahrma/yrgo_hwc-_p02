@@ -26,6 +26,20 @@ error code to the client.
   list always applies.
 * Only protects uploads through P02. Flashing and a revert by MCUboot bypass it.
 
+## Checking the hash on reception (Option)
+
+mcumgr computes the SHA-256 over the whole image when the last chunk has been written and compares it with the
+one the client sent (`CONFIG_IMG_ENABLE_IMAGE_CHECK`; the client sends `sha`). The client then knows before the
+restart that the image in slot 1 is broken, instead of seeing v1 still running after it.
+
+* mcumgr does not reject the image: it only adds `"match": false` to the response to the last chunk. The
+  client has to act on it, and the module could erase the image, as for the wrong board.
+* Little to catch: each frame has a CRC16 and each chunk an offset, and MCUboot checks the hash (and with
+  *Signed images* the signature) before the swap anyway. What is left is a flash write with the wrong
+  content, or an error after the CRC check.
+* Worth it where a restart is costly, for example a vehicle ECU, since a broken image otherwise costs one
+  restart. Reads slot 1 once per upload.
+
 ## Checking the signature on reception (Option)
 
 P02 checks the signature when the whole image has arrived (the status hook, `DFU_PENDING`), with the same

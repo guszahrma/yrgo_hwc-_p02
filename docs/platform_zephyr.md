@@ -63,7 +63,8 @@ looks up the board before the app's `CMakeLists.txt` runs.
 **P02's images are signed** (ECDSA P-256) with the key `signing-key.pem` at the repository root, and MCUboot
 starts only images signed with it. The key is not in the repository: ask a maintainer for it, and build with
 `-p always` after adding it. Without it, the build prints `P02: no signing key` and makes unsigned images,
-with an MCUboot that starts only unsigned ones: flash both, as `west flash` does.
+with an MCUboot that checks no signature. An MCUboot from a signed build does not start them: flash both,
+as `west flash` does.
 On the Nano and the Nucleo, MCUboot runs in swap using offset (`zephyr/app/Kconfig.sysbuild`), so it can
 roll an update back: see the [update demo](#update-demo).
 

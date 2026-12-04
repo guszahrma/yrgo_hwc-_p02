@@ -84,7 +84,7 @@ slot0_partition
 |---|---|
 | Sector | The smallest block the flash can erase. MCUboot erases and moves whole sectors |
 | Header (`CONFIG_ROM_START_OFFSET`) | MCUboot's image header (version, sizes), written by `imgtool` when it signs the image |
-| TLVs | The hash and (later) the signature right after the code, written by `imgtool`; MCUboot checks them before it starts the image |
+| TLVs | The hash and the signature right after the code, written by `imgtool`; MCUboot checks them before it starts the image |
 | Trailer | MCUboot's update state at the end of the slot: magic, `image_ok`, `copy_done`, swap progress |
 | `CONFIG_ROM_END_OFFSET` | What the build keeps free at the end of the slot: the trailer, MCUboot's estimate for the TLVs and, depending on the mode, one sector |
 | Maximum header + code + TLVs | Slot size − trailer, in every place the image must fit: slot 0, slot 1 (for swap using offset one sector in), and for RAM load MCUboot's RAM. The smallest counts, and the build checks the same limit |

@@ -33,7 +33,7 @@ written); where they differ, the header is right.
 | The SMP transport on the same serial port as the app's text commands | `serial::Zephyr` separates SMP frames from text lines and passes the frames to the module, and writes the module's responses from the output buffer |
 | The reset hook and the handshake "restart requested" / "app ready" | `boot::Zephyr` calls the module's C API, and `Logic` does its shutdown |
 | The check of the board target TLV and the erase on the wrong board | – |
-| Kconfig defaults (progressive erase, hash, size) | – |
+| Kconfig defaults (progressive erase, size) | – |
 | Rejecting `image state write` while the running image is not confirmed (during the self-test), and confirm or reset based on the self-test result the product reports | The self-test, and acting on its result (`confirm()` or `revert()`), and the demo field `selftest` in NVS |
 | Reading and writing MCUboot's state: version, confirmed, second slot, confirm | `boot::Zephyr` is an adapter: each method calls a function in the module |
 
@@ -68,7 +68,7 @@ sequenceDiagram
     end
     rect rgba(161, 96, 10, 0.18)
         Mg->>F: writes the chunk (from the second sector)
-        Mg->>Mg: header, size, version, SHA-256
+        Mg->>Mg: header, size, version
         Mg->>Mod: output(response): response per chunk, error code if a check fails
         Mod->>Mod: mcumgr_serial_tx_pkt(): the response as frames
         Mod->>Ser: tx(frames), put in the output buffer
@@ -235,13 +235,13 @@ its own check when the image has been received.
 * First chunk: size, that the image fits in slot 1 and, with MCUboot's trailer, in slot 0
   (`CONFIG_MCUMGR_GRP_IMG_TOO_LARGE_SYSBUILD`)
 * First chunk: a higher version than the running one, if the client sends `upgrade`
-* Last chunk: SHA-256 over the whole image against the one the client sent (`CONFIG_IMG_ENABLE_IMAGE_CHECK`,
-  the client sends `sha`)
 * When the image has been received, the module's own check: **the right board**, a TLV of our own with the
   board target (added at signing through `CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS`) against `CONFIG_BOARD_TARGET` in
   the running firmware. Done in the status hook (`DFU_PENDING`), since the TLVs are at the end of the image
-* At startup: MCUboot checks the hash, and with *Signed images* also the signature. A broken image is erased
-  and v1 starts. Checking the signature already on reception is an option, see [Possible additions](possible_additions_en.md)
+* At startup, before the swap: MCUboot checks the SHA-256 over the image, and with *Signed images* also the
+  signature. A broken image is erased and v1 keeps running. Each frame already has a CRC16 and each chunk an
+  offset, so a transfer error is caught on the way; no hash over the whole image is checked on reception (see
+  the decision *Checks of the image*). Checking the signature already on reception is an option, see [Possible additions](possible_additions_en.md)
 
 If the board check fails, the module erases **the sector with the header** and writes a line on the serial
 port, for example `Image in slot 1 is for daisy_seed, not nucleo_g0b1re: erased`. With swap using offset this
@@ -426,7 +426,7 @@ firmware update. Proposal for later: `PROJECT_VER` from the same `VERSION` file 
 | mcumgr in the build | A Zephyr subsystem, enabled and configured with Kconfig in `prj.conf` (`MCUMGR`, `MCUMGR_GRP_IMG`, `IMG_MANAGER`, `MCUMGR_GRP_OS`). The modules `mcuboot` and `zcbor` are already in `west.yml`. The transport is our own code (`smp_transport_init()`), since `smp_uart` takes the whole UART | Agreed |
 | Priority | Thread priority, set at build time: mcumgr's work queue (`CONFIG_MCUMGR_TRANSPORT_WORKQUEUE_THREAD_PRIO`, default 3) below `Logic` (main, 0). Can be moved when there are more threads, but not while P02 runs. Rejected: priority chosen at run time (the work queue is not visible from outside), a rule for when an update may be received | Agreed |
 | Order between text commands and SMP packets | The client's responsibility. P02 handles what arrives in the order it arrives | Agreed |
-| Checks of the image | mcumgr's built-in ones (header, size with `TOO_LARGE_SYSBUILD`, `upgrade`, SHA-256 with `IMG_ENABLE_IMAGE_CHECK`) plus one of our own: the right board, the board target in a TLV of its own, checked when the image has been received. Rejected: the chip's type ID (chip-specific code per platform, misses boards with the same chip), board revision (our boards have no ID), our own check of the whole slot 1 with the result in `image state-read` | Agreed |
+| Checks of the image | mcumgr's built-in ones (header, size with `TOO_LARGE_SYSBUILD`, `upgrade`) plus one of our own: the right board, the board target in a TLV of its own, checked when the image has been received. The hash over the whole image (and the signature) is checked by MCUboot before the swap. Rejected: the chip's type ID (chip-specific code per platform, misses boards with the same chip), board revision (our boards have no ID), our own check of the whole slot 1 with the result in `image state-read`; SHA-256 over the whole image on the last chunk (`IMG_ENABLE_IMAGE_CHECK`, in this row's first version but never turned on: mcumgr only adds `"match": false` to the response and does not reject the image, and the frames' CRC16, the chunks' offsets and MCUboot's check before the swap catch the same errors; it only gives the client the answer before the restart, see [Possible additions](possible_additions_en.md)) | Agreed |
 | Image for the wrong board | The module erases the sector with the header in slot 1 at once (with swap using offset, the second sector) and writes a line on the serial port. Rejected: decline `os reset` and keep the image (the test mark stays, the next restart starts it), the reason in `image state-read` (more code, the line already shows in `tio`), reject `image test` with the hook `MGMT_EVT_OP_CMD_RECV` (does not see the content, so it also rejects `image confirm`) | Agreed |
 | `boot::Zephyr` and the module | `boot::Zephyr` is a thin adapter: each method in `boot::Interface` calls a function in the module, and all reading and writing of MCUboot's state in P02 goes through the module. Rejected: `boot::Zephyr` directly against MCUboot's API (two ways to the same state), one and the same code (the module is C and does not know P02; `boot::Interface` is P02's C++ interface, with a stub for the host tests) | Agreed |
 | Who confirms after the swap | The module, when P02 asks after its self-test: passed gives `boot::Interface::confirm()` → `fuz_confirm()`, failed gives `revert()` → `fuz_revert()`, a reset without confirm. `boot` mirrors the module, one method per outcome, and does not know that there is a self-test; `Logic` chooses. If the self-test hangs, the watchdog resets the chip. A client that does not want to keep v2 does a rollback with `image test` on the previous version in slot 1. Rejected: two steps, where the client confirms after P02's self-test (if the client never comes back, there is an unexpected revert at the next restart, for example a power cut), only the client without a self-test (a broken v2 runs until someone notices), one method `selfTestDone(bool)` for both outcomes (a second way to confirm besides `confirm()`, and `boot` would know about the self-test; PR #114 review) | Agreed |

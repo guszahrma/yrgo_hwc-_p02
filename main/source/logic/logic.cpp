@@ -25,8 +25,10 @@ Logic::Logic(driver::factory::Interface& factory) noexcept
     , myBlinkState{false}               // Initialize blink state to off
     , myHung{false}                     // Kick the watchdog until 'hang'
     , myRestarting{false}               // Until a restart for a firmware update goes ahead
-    , mySelfTestBehaviour{SelfTestBehaviour::Skip} // Until the stored one is loaded
-    , mySelfTestRunning{false}                     // Until startSelfTest() starts it
+    , mySelfTestBehaviour{SelfTestBehaviour::Skip}      // Until the stored one is loaded
+    , myRestartBehaviour{RestartBehaviour::AutoConfirm} // Until the stored one is loaded
+    , myRestartWaiting{false}                           // Until a restart request waits for 'ready'
+    , mySelfTestRunning{false}                          // Until startSelfTest() starts it
     , myBoard{factory.board()}
     , myBoardTarget{factory.boardTarget()}
     , myPlatform{factory.platform()}
@@ -91,9 +93,13 @@ void Logic::step() noexcept
     // kicks stop, and the watchdog restarts the system as if the loop had hung.
     if (!myHung) { myWatchdog->kick(); }
 
-    // A restart for a firmware update: shut down once per request, then wait for it
+    // A restart for a firmware update: shut down once per request (at once, or after 'ready' with
+    // user-confirm), then wait for it
     if (myRestarting) { waitForRestart(); }
-    else if (myBoot->isRestartRequested()) { prepareForRestart(); }
+    else
+    {
+        checkRestartRequest();
+    }
 
     // Handle a command if a whole line has arrived; otherwise sleep briefly so the loop does not
     // busy-wait.
@@ -157,8 +163,12 @@ void Logic::step() noexcept
             handleConfirm();
         else if (cmd == "revert")
             handleRevert();
-        else if (cmd == "selftest")
-            handleSelfTest(args);
+        else if (cmd == "selftestmode")
+            handleSelfTestMode(args);
+        else if (cmd == "restartmode")
+            handleRestartMode(args);
+        else if (cmd == "ready")
+            handleReady();
         else
             handleUnknownCommand(cmd);
     }
@@ -197,11 +207,16 @@ void Logic::handleHelp() noexcept
     // Only the commands that work on this board
     if (myBoot->isUpdateSupported())
     {
-        mySerialDriver->print("  confirm  (keeps the running firmware after an update)\r\n"
-                              "  revert  (goes back to the previous firmware while a new one is "
-                              "being tested)\r\n"
-                              "  selftest pass|fail|skip  (demo: how the self-test after the next "
-                              "update behaves; save with 'store')\r\n");
+        mySerialDriver->print(
+            "  confirm  (keeps the running firmware after an update)\r\n"
+            "  revert  (goes back to the previous firmware while a new one is "
+            "being tested)\r\n"
+            "  selftestmode pass|fail|skip  (demo: how the self-test after the next "
+            "update behaves; save with 'store')\r\n"
+            "  restartmode auto-confirm|user-confirm  (demo: whether a restart request "
+            "is confirmed at once or waits for 'ready'; save with 'store')\r\n"
+            "  ready  (confirms a waiting restart request: shuts down and lets the "
+            "restart go ahead)\r\n");
     }
     mySerialDriver->print("  hang  (tests the watchdog: the board restarts after a few seconds)\r\n"
                           "  help\r\n");
@@ -316,6 +331,7 @@ void Logic::handleStatus() noexcept
             mySerialDriver->print("Second slot: empty\r\n");
         }
         printSelfTestBehaviour();
+        printRestartBehaviour();
     }
     mySerialDriver->print("Blink State: ");
     mySerialDriver->print(myBlinkState ? "on\r\n" : "off\r\n");
@@ -334,7 +350,8 @@ void Logic::handleStore() noexcept
 
     myNvsUserSettingsStorage->setString("blink_state", myBlinkState ? "on" : "off");
     myNvsUserSettingsStorage->setString("blink_period", std::to_string(myPeriodLengthMs));
-    myNvsUserSettingsStorage->setString("selftest", selfTestName(mySelfTestBehaviour));
+    myNvsUserSettingsStorage->setString("selftestmode", selfTestName(mySelfTestBehaviour));
+    myNvsUserSettingsStorage->setString("restartmode", restartName(myRestartBehaviour));
 
     mySerialDriver->print("Storing current state to non-volatile memory...\r\n");
 }
@@ -499,9 +516,9 @@ void Logic::revertToPrevious(const char* const line) noexcept
 }
 
 // --------------------------------------------------------------------------------
-void Logic::handleSelfTest(const std::string_view& args) noexcept
+void Logic::handleSelfTestMode(const std::string_view& args) noexcept
 {
-    mySerialDriver->print("\r\nHandling 'selftest' command...\r\n");
+    mySerialDriver->print("\r\nHandling 'selftestmode' command...\r\n");
 
     if (!myBoot->isUpdateSupported())
     {
@@ -529,10 +546,61 @@ void Logic::handleSelfTest(const std::string_view& args) noexcept
     }
     else
     {
-        mySerialDriver->print("Usage: selftest pass|fail|skip\r\n");
+        mySerialDriver->print("Usage: selftestmode pass|fail|skip\r\n");
         return;
     }
     mySerialDriver->print(" Save with 'store' to keep it after a reset\r\n");
+}
+
+// --------------------------------------------------------------------------------
+void Logic::handleRestartMode(const std::string_view& args) noexcept
+{
+    mySerialDriver->print("\r\nHandling 'restartmode' command...\r\n");
+
+    if (!myBoot->isUpdateSupported())
+    {
+        mySerialDriver->print("Firmware update not supported on this board\r\n");
+        return;
+    }
+
+    if (args == "auto-confirm")
+    {
+        myRestartBehaviour = RestartBehaviour::AutoConfirm;
+        mySerialDriver->print("A restart request is confirmed at once (demo): P02 shuts down and "
+                              "the restart goes ahead.");
+    }
+    else if (args == "user-confirm")
+    {
+        myRestartBehaviour = RestartBehaviour::UserConfirm;
+        mySerialDriver->print("A restart request waits for 'ready' (demo): without it in time, the "
+                              "client is answered busy and there is no restart.");
+    }
+    else
+    {
+        mySerialDriver->print("Usage: restartmode auto-confirm|user-confirm\r\n");
+        return;
+    }
+    mySerialDriver->print(" Save with 'store' to keep it after a reset\r\n");
+}
+
+// --------------------------------------------------------------------------------
+void Logic::handleReady() noexcept
+{
+    mySerialDriver->print("\r\nHandling 'ready' command...\r\n");
+
+    if (!myBoot->isUpdateSupported())
+    {
+        mySerialDriver->print("Firmware update not supported on this board\r\n");
+        return;
+    }
+
+    // Also when the request has just timed out: the client has been answered busy
+    if (!myBoot->isRestartRequested())
+    {
+        mySerialDriver->print("No restart requested: nothing to confirm\r\n");
+        return;
+    }
+    prepareForRestart();
 }
 
 // --------------------------------------------------------------------------------
@@ -553,6 +621,29 @@ void Logic::printSelfTestBehaviour() noexcept
     mySerialDriver->print(SelfTestBehaviour::Skip == mySelfTestBehaviour
                               ? " (demo: confirm or revert by hand, or the next reset reverts)\r\n"
                               : " (demo)\r\n");
+}
+
+// --------------------------------------------------------------------------------
+void Logic::printRestartBehaviour() noexcept
+{
+    mySerialDriver->print("Restart request behaviour: ");
+    mySerialDriver->print(restartName(myRestartBehaviour));
+    mySerialDriver->print(RestartBehaviour::UserConfirm == myRestartBehaviour
+                              ? " (demo: type 'ready' when a restart is requested)\r\n"
+                              : " (demo)\r\n");
+}
+
+// --------------------------------------------------------------------------------
+const char* Logic::restartName(const RestartBehaviour behaviour) noexcept
+{
+    switch (behaviour)
+    {
+        case RestartBehaviour::UserConfirm:
+            return "user-confirm";
+        case RestartBehaviour::AutoConfirm:
+            break;
+    }
+    return "auto-confirm";
 }
 
 // --------------------------------------------------------------------------------
@@ -578,6 +669,7 @@ void Logic::loadStoredUserSettings() noexcept
     std::string blinkState;
     std::string blinkPeriod;
     std::string selfTest;
+    std::string restart;
 
     if (!(myNvsUserSettingsStorage->getString("blink_state", blinkState)))
         blinkState = "off"; // Default to "off" if not found
@@ -587,10 +679,18 @@ void Logic::loadStoredUserSettings() noexcept
     myBlinkState = (blinkState == "on");
 
     // Missing or unknown gives skip: an update is not kept unless someone chooses it
-    if (!(myNvsUserSettingsStorage->getString("selftest", selfTest))) { selfTest = "skip"; }
+    if (!(myNvsUserSettingsStorage->getString("selftestmode", selfTest))) { selfTest = "skip"; }
     mySelfTestBehaviour = ("pass" == selfTest)   ? SelfTestBehaviour::Pass
                           : ("fail" == selfTest) ? SelfTestBehaviour::Fail
                                                  : SelfTestBehaviour::Skip;
+
+    // Missing or unknown gives auto-confirm: a restart request goes ahead, as without the setting
+    if (!(myNvsUserSettingsStorage->getString("restartmode", restart)))
+    {
+        restart = "auto-confirm";
+    }
+    myRestartBehaviour =
+        ("user-confirm" == restart) ? RestartBehaviour::UserConfirm : RestartBehaviour::AutoConfirm;
 
     // Parse the stored period without exceptions (std::stoi throws on bad data, and this function
     // is noexcept) and without silent wrap-around (a cast to uint16_t turns 70000 into 4464).
@@ -619,7 +719,11 @@ void Logic::loadStoredUserSettings() noexcept
     mySerialDriver->print("Blink Period: ");
     mySerialDriver->print(std::to_string(myPeriodLengthMs).c_str());
     mySerialDriver->print(" ms\r\n");
-    if (myBoot->isUpdateSupported()) { printSelfTestBehaviour(); }
+    if (myBoot->isUpdateSupported())
+    {
+        printSelfTestBehaviour();
+        printRestartBehaviour();
+    }
 
     myTimerDriver->setPeriod(myPeriodLengthMs);
     if (myBlinkState)
@@ -627,21 +731,52 @@ void Logic::loadStoredUserSettings() noexcept
 }
 
 // --------------------------------------------------------------------------------
-void Logic::prepareForRestart() noexcept
+void Logic::checkRestartRequest() noexcept
 {
-    // Say what the restart is meant to do; the outcome is not known yet
+    if (!myBoot->isRestartRequested())
+    {
+        // A request that waited for 'ready' and timed out: the client has been answered busy
+        if (myRestartWaiting)
+        {
+            myRestartWaiting = false;
+            mySerialDriver->print("\r\nRestart request not confirmed in time: declined, firmware "
+                                  "not changed\r\n");
+        }
+        return;
+    }
+
+    if (RestartBehaviour::AutoConfirm == myRestartBehaviour) { prepareForRestart(); }
+    else if (!myRestartWaiting)
+    {
+        // Once per request; P02 runs on as before until 'ready'
+        myRestartWaiting = true;
+        printRestartPurpose("\r\nRestart requested: ");
+        mySerialDriver->print("Type 'ready' to shut down and let it go ahead\r\n");
+    }
+}
+
+// --------------------------------------------------------------------------------
+void Logic::printRestartPurpose(const char* const lead) noexcept
+{
+    // What the restart is meant to do; the outcome is not known yet
+    mySerialDriver->print(lead);
     driver::boot::Version secondary{};
     if (myBoot->isSecondaryPending() && myBoot->secondaryVersion(secondary))
     {
-        mySerialDriver->print("\r\nPreparing for restart: ");
         printVersion(secondary);
         mySerialDriver->print(" will be started as a test\r\n");
     }
     else
     {
-        mySerialDriver->print("\r\nPreparing for restart: firmware not changed\r\n");
+        mySerialDriver->print("firmware not changed\r\n");
     }
+}
 
+// --------------------------------------------------------------------------------
+void Logic::prepareForRestart() noexcept
+{
+    myRestartWaiting = false; // Decided: also when the behaviour changed while it waited
+    printRestartPurpose("\r\nPreparing for restart: ");
     shutDown();
     mySerialDriver->print("Ready for restart\r\n");
 

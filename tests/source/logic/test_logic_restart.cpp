@@ -1,7 +1,7 @@
 /**
  * @brief Unit tests for logic::Logic's shutdown before a restart for a firmware update (step A3):
- *        the lines, the shutdown, rejected commands, a declined restart and a restart that does
- *        not come.
+ *        the lines, the shutdown, rejected commands, a declined restart, a restart that does
+ *        not come, and a request that waits for 'ready' (user-confirm).
  */
 #include <cstdint>
 #include <memory>
@@ -205,4 +205,160 @@ TEST(LogicRestart, NewRequestAfterADeclinedRestartShutsDownAgain)
     EXPECT_TRUE(contains(output, "Ready for restart\r\n"));
     EXPECT_FALSE(contains(output, "Restart declined"));
     EXPECT_EQ(2U, factory.boot().setReadyForRestartCount());
+}
+
+// ---------------------------------------------------------------------------- user-confirm
+
+namespace
+{
+/**
+ * @brief Create Logic with the stored restart request behaviour user-confirm.
+ *
+ * @param[in] factory The factory to create Logic with.
+ * @param[out] logic The created Logic.
+ */
+void createUserConfirm(driver::factory::Stub& factory, std::unique_ptr<logic::Logic>& logic)
+{
+    factory.presetNvsString("restartmode", "user-confirm");
+    createLogic(factory, logic);
+}
+} // namespace
+
+TEST(LogicRestartUserConfirm, RequestWaitsForReadyAndRunsOn)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createUserConfirm(factory, logic);
+    sendCommand(factory, *logic, "blink on");
+    factory.boot().simulateSecondary(true, SecondaryVersion);
+    factory.boot().simulateSecondaryPending(true);
+    factory.boot().simulateRestartRequested(true);
+
+    const std::string output{stepWithoutInput(*logic)};
+    EXPECT_TRUE(contains(output, "Restart requested: v2.0.0+0 will be started as a test\r\n"
+                                 "Type 'ready' to shut down and let it go ahead\r\n"));
+    EXPECT_FALSE(contains(output, "Preparing for restart"));
+    EXPECT_EQ(0U, factory.boot().setReadyForRestartCount());
+    EXPECT_TRUE(factory.timer().isRunning());
+
+    // Commands still work while it waits
+    const std::string onOutput{sendCommand(factory, *logic, "on")};
+    EXPECT_FALSE(contains(onOutput, "command rejected"));
+    EXPECT_TRUE(factory.statusLed().read());
+}
+
+TEST(LogicRestartUserConfirm, RequestIsAnnouncedOnce)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createUserConfirm(factory, logic);
+    factory.boot().simulateRestartRequested(true);
+
+    stepWithoutInput(*logic);
+    const std::string output{stepWithoutInput(*logic)};
+    EXPECT_FALSE(contains(output, "Restart requested"));
+}
+
+TEST(LogicRestartUserConfirm, ReadyShutsDownAndReportsReady)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createUserConfirm(factory, logic);
+    sendCommand(factory, *logic, "on");
+    factory.boot().simulateRestartRequested(true);
+    stepWithoutInput(*logic);
+
+    const std::string output{sendCommand(factory, *logic, "ready")};
+    EXPECT_TRUE(contains(output, "Preparing for restart: firmware not changed\r\n"));
+    EXPECT_TRUE(contains(output, "Ready for restart\r\n"));
+    EXPECT_FALSE(factory.statusLed().read());
+    EXPECT_EQ(1U, factory.boot().setReadyForRestartCount());
+
+    // From here on as with auto-confirm: commands are rejected until the restart
+    const std::string next{sendCommand(factory, *logic, "on")};
+    EXPECT_TRUE(contains(next, "Preparing for restart: command rejected\r\n"));
+}
+
+TEST(LogicRestartUserConfirm, ReadyWithoutARequestDoesNothing)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createUserConfirm(factory, logic);
+    sendCommand(factory, *logic, "on");
+
+    const std::string output{sendCommand(factory, *logic, "ready")};
+    EXPECT_TRUE(contains(output, "No restart requested: nothing to confirm\r\n"));
+    EXPECT_EQ(0U, factory.boot().setReadyForRestartCount());
+    EXPECT_TRUE(factory.statusLed().read());
+}
+
+TEST(LogicRestartUserConfirm, RequestThatTimesOutIsDeclinedAndRunsOn)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createUserConfirm(factory, logic);
+    sendCommand(factory, *logic, "on");
+    factory.boot().simulateRestartRequested(true);
+    stepWithoutInput(*logic);
+
+    // fuz has answered the client busy: the request is gone
+    factory.boot().simulateRestartRequested(false);
+    const std::string output{stepWithoutInput(*logic)};
+    EXPECT_TRUE(contains(output, "Restart request not confirmed in time: declined, firmware not "
+                                 "changed\r\n"));
+    EXPECT_TRUE(factory.statusLed().read());
+    EXPECT_EQ(0U, factory.boot().setReadyForRestartCount());
+
+    const std::string ready{sendCommand(factory, *logic, "ready")};
+    EXPECT_TRUE(contains(ready, "No restart requested"));
+}
+
+TEST(LogicRestartUserConfirm, ReadyTooLateContinuesWithTheStoredSettings)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createUserConfirm(factory, logic);
+    factory.boot().simulateRestartRequested(true);
+    stepWithoutInput(*logic);
+
+    // The time limit passes between the check and 'ready'
+    factory.boot().simulateRestartTimedOut(true);
+    const std::string output{sendCommand(factory, *logic, "ready")};
+    EXPECT_TRUE(contains(output, "Restart declined (too late)"));
+    EXPECT_FALSE(contains(output, "not confirmed in time"));
+}
+
+TEST(LogicRestartUserConfirm, ANewRequestIsAnnouncedAgain)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createUserConfirm(factory, logic);
+    factory.boot().simulateRestartRequested(true);
+    stepWithoutInput(*logic);
+    factory.boot().simulateRestartRequested(false);
+    stepWithoutInput(*logic);
+
+    factory.boot().simulateRestartRequested(true);
+    const std::string output{stepWithoutInput(*logic)};
+    EXPECT_TRUE(contains(output, "Restart requested: firmware not changed\r\n"));
+}
+
+TEST(LogicRestartUserConfirm, SwitchingToAutoConfirmWhileWaitingShutsDownOnce)
+{
+    driver::factory::Stub factory{};
+    std::unique_ptr<logic::Logic> logic{};
+    createUserConfirm(factory, logic);
+    factory.boot().simulateRestartRequested(true);
+    stepWithoutInput(*logic);
+
+    // The request is still there: the next pass confirms it at once, and too late
+    factory.boot().simulateRestartTimedOut(true);
+    std::string output{sendCommand(factory, *logic, "restartmode auto-confirm")};
+    output += stepWithoutInput(*logic);
+    EXPECT_TRUE(contains(output, "Restart declined (too late)"));
+    EXPECT_EQ(1U, factory.boot().setReadyForRestartCount());
+
+    // The request is gone, and was already reported as declined: no second line
+    const std::string next{stepWithoutInput(*logic)};
+    EXPECT_FALSE(contains(next, "not confirmed in time"));
 }

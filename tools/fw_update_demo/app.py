@@ -32,6 +32,7 @@ FLASHED_FILE = "fw_update_demo_flashed.json"  # in the build root: the demo buil
 POLL_S = 0.05  # how often each board's port is read
 REFRESH_AFTER_START_S = 1.0  # P02 prints its start lines before mcumgr is ready
 REFRESH_AFTER_TEXT_S = 0.5  # time for P02 to handle a text command
+RESTARTING_COMMANDS = ("ready", "revert")  # P02 commands that may restart the board at once
 
 
 # --------------------------------------------------------------------------------------------------
@@ -106,6 +107,9 @@ class BoardSession:
                         behaviour = p02.self_test_behaviour(line)
                         if behaviour:
                             self.post("self_test", behaviour)
+                        restart = p02.restart_behaviour(line)
+                        if restart:
+                            self.post("restart_behaviour", restart)
                     await asyncio.sleep(POLL_S)
             except Exception as e:
                 self.log("·", f"lost the port ({e}); connecting again")
@@ -149,16 +153,27 @@ class BoardSession:
             self.log("→", text)
         await self.link.write_line(text)
         # A command such as 'confirm' changes the slots without SMP: read them again once P02 has
-        # handled it
-        self.loop.call_later(REFRESH_AFTER_TEXT_S, self._spawn, self.refresh())
+        # handled it. Not after one that may restart the board: nothing answers while it restarts,
+        # and the slots are read when P02's start lines appear
+        if text not in RESTARTING_COMMANDS:
+            self.loop.call_later(REFRESH_AFTER_TEXT_S, self._spawn, self.refresh())
 
     async def set_self_test(self, behaviour: str) -> None:
         """Sets P02's self-test behaviour, keeps it after a reset, and reads it back from 'status'."""
-        for command in (f"selftest {behaviour}", "store", "status"):
+        for command in (f"selftestmode {behaviour}", "store", "status"):
             await self.send_text(command)
 
-    async def smp(self, what: str, action) -> Outcome | None:
-        """Runs an SMP action, logs what it asked and what the board answered, then reads the slots."""
+    async def set_restart(self, behaviour: str) -> None:
+        """Sets P02's restart request behaviour, keeps it after a reset, and reads it back from 'status'."""
+        for command in (f"restartmode {behaviour}", "store", "status"):
+            await self.send_text(command)
+
+    async def smp(self, what: str, action, restarts: bool = False) -> Outcome | None:
+        """Runs an SMP action, logs what it asked and what the board answered, then reads the slots.
+
+        restarts: the action restarts the board when accepted. The slots are then read once P02's
+        start lines appear, not at once: during MCUboot's swap nothing answers.
+        """
         if not (self.link and self.connected):
             self.log("·", f"not connected: {what} not sent")
             return None
@@ -173,7 +188,8 @@ class BoardSession:
                 outcome = Outcome(False, f"{what}: no answer ({e})")
                 self.out_of_step = True
             self.log("SMP ←", outcome.text)
-            await self._refresh()
+            if not (restarts and outcome.ok):
+                await self._refresh()
         return outcome
 
     async def upload(self, candidate: Candidate) -> None:
@@ -295,7 +311,9 @@ class BoardCard(ttk.LabelFrame):
         self.bootloader.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         self.self_test = ttk.Label(self, text="Self-test behaviour: –")
-        self.self_test.grid(row=2, column=0, columnspan=4, sticky="w")
+        self.self_test.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.restart_behaviour = ttk.Label(self, text="Restart request: –")
+        self.restart_behaviour.grid(row=2, column=2, columnspan=2, sticky="w")
 
         self.countdown = ttk.Label(self, text="No test running", font=("TkDefaultFont", 12, "bold"))
         self.countdown.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
@@ -329,6 +347,18 @@ class BoardCard(ttk.LabelFrame):
             ttk.Button(product, text=behaviour.capitalize(), command=lambda b=behaviour: self.set_self_test(b)).grid(
                 row=2, column=i, sticky="we", padx=2, pady=2
             )
+        # Also stored; with user-confirm, P02 waits for 'ready' after the client's restart request
+        # and answers busy without it (fuz's time limit, 1.5 s)
+        ttk.Label(product, text="Restart request (stored):").grid(
+            row=3, column=0, columnspan=4, sticky="w", pady=(6, 0)
+        )
+        for i, behaviour in enumerate(("auto-confirm", "user-confirm")):
+            ttk.Button(product, text=behaviour.capitalize(), command=lambda b=behaviour: self.set_restart(b)).grid(
+                row=4, column=i, sticky="we", padx=2, pady=2
+            )
+        ttk.Button(product, text="Ready for restart", command=lambda: self.text("ready")).grid(
+            row=4, column=2, sticky="we", padx=2, pady=2
+        )
 
         # What the client (this app) does over SMP
         client = ttk.LabelFrame(self, text="Client (SMP)", padding=8)
@@ -396,18 +426,26 @@ class BoardCard(ttk.LabelFrame):
         )
 
     def restart(self) -> None:
-        self.app.worker.do(self.board.key, lambda s: s.smp("restart (os reset)", lambda link: link.reset()))
+        self.app.worker.do(
+            self.board.key, lambda s: s.smp("restart (os reset)", lambda link: link.reset(), restarts=True)
+        )
 
     def confirm_client(self) -> None:
         self.app.worker.do(self.board.key, lambda s: s.smp("confirm as client", lambda link: link.confirm_running()))
 
     def revert_client(self) -> None:
         self.app.worker.do(
-            self.board.key, lambda s: s.smp("revert as client: restart without confirm (os reset)", lambda link: link.reset())
+            self.board.key,
+            lambda s: s.smp(
+                "revert as client: restart without confirm (os reset)", lambda link: link.reset(), restarts=True
+            ),
         )
 
     def set_self_test(self, behaviour: str) -> None:
         self.app.worker.do(self.board.key, lambda s: s.set_self_test(behaviour))
+
+    def set_restart(self, behaviour: str) -> None:
+        self.app.worker.do(self.board.key, lambda s: s.set_restart(behaviour))
 
     def text(self, command: str) -> None:
         self.app.worker.do(self.board.key, lambda s: s.send_text(command))
@@ -664,6 +702,8 @@ class App:
                     card.started_at = data[0]
                 elif kind == "self_test":
                     card.self_test.configure(text=f"Self-test behaviour: {data[0]}")
+                elif kind == "restart_behaviour":
+                    card.restart_behaviour.configure(text=f"Restart request: {data[0]}")
                 elif kind == "progress":
                     card.set_progress(*data)
                 elif kind == "flashed":

@@ -21,10 +21,12 @@ Then type:
 | `blink on` / `blink off` | Start / stop blinking |
 | `period <ms>` | Set the blink period, 50–10 000 ms, e.g. `period 500`. Other values are rejected and the period is kept |
 | `status` | Show the board, board target and platform (ESP-IDF or Zephyr), the firmware, blink state, period and temperature. The firmware lines: see [Firmware update](#firmware-update) |
-| `store` | Save blink state, period and the self-test behaviour to non-volatile storage (loaded at startup) |
+| `store` | Save blink state, period, the self-test behaviour and the restart request behaviour to non-volatile storage (loaded at startup) |
 | `confirm` | Keep the running firmware after an update. Only on boards with firmware update |
 | `revert` | Go back to the previous firmware while a new one is being tested: P02 shuts down and the board restarts. Only on boards with firmware update |
-| `selftest pass\|fail\|skip` | Demo: choose how the self-test after the next update behaves. Only on boards with firmware update |
+| `selftestmode pass\|fail\|skip` | Demo: choose how the self-test after the next update behaves. Only on boards with firmware update |
+| `restartmode auto-confirm\|user-confirm` | Demo: choose whether P02 lets a restart requested by the update tool go ahead at once, or waits for `ready`. Only on boards with firmware update |
+| `ready` | Let a waiting restart request go ahead (with `user-confirm`): P02 shuts down and the board restarts. Only on boards with firmware update |
 | `hang` | Test the [watchdog](#watchdog): the program stops kicking it, as if it had hung, and the board restarts |
 
 `period` and `blink on` take effect immediately, but are not saved. Run `store` to keep them: the saved
@@ -40,6 +42,7 @@ On the Nucleo-G0B1RE and the Arduino Nano ESP32 with Zephyr, P02 will be updated
 Firmware: v1.0.0+0 (confirmed)
 Second slot: v2.0.0+0 (test at next reset)
 Self-test behaviour after next update: skip (demo: confirm or revert by hand, or the next reset reverts)
+Restart request behaviour: auto-confirm (demo)
 ```
 
 * `(confirmed)`: the running firmware is kept after a reset. After an update it reads `(not confirmed:
@@ -47,9 +50,12 @@ Self-test behaviour after next update: skip (demo: confirm or revert by hand, or
 * `Second slot`: the version there, `(test at next reset)` when the next reset will start it as a test,
   or `empty`.
 * `Self-test behaviour after next update`: what the new version does when it starts as a test (a demo,
-  set with `selftest`): `pass` keeps it, `fail` goes back to the previous version, `skip` leaves it to
+  set with `selftestmode`): `pass` keeps it, `fail` goes back to the previous version, `skip` leaves it to
   you: `confirm`, `revert`, or reset to go back. `skip` is the default, so nothing is kept unless you
   choose it. Run `store` before the update: the new version reads the saved value.
+* `Restart request behaviour`: what P02 does when the update tool asks the board to restart (a demo, set
+  with `restartmode`): `auto-confirm` shuts down and lets the restart go ahead at once, `user-confirm`
+  waits for you to type `ready`. `auto-confirm` is the default.
 
 The self-test is simulated: a real product would check here what it controls (that its motors or gates
 move and its sensors see it, that connected devices answer), and P02 has nothing like that. When a new
@@ -82,8 +88,19 @@ continues with the stored settings, as after a reset. P02 does not wait to see w
 right after "Ready for restart" it stops kicking the [watchdog](#watchdog). Normally the client's own
 restart happens before the watchdog's timeout; if it does not, the watchdog restarts the board instead.
 
+With `restartmode user-confirm` stored, P02 does not shut down by itself. It prints
+
+```
+Restart requested: v2.0.0+0 will be started as a test
+Type 'ready' to shut down and let it go ahead
+```
+
+and runs on as before. Type `ready` within 1.5 s: P02 then shuts down as above and the board restarts.
+Without it, the update tool gets the answer *busy*, there is no restart, and P02 prints `Restart request
+not confirmed in time: declined, firmware not changed`.
+
 On the Daisy Seed and on ESP-IDF there is no firmware update: `status` shows `Firmware update: not
-supported`, and `confirm`, `revert` and `selftest` say so too.
+supported`, and `confirm`, `revert`, `selftestmode`, `restartmode` and `ready` say so too.
 
 ## Watchdog
 

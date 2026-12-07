@@ -98,8 +98,8 @@ if [[ $# -lt 2 ]]; then
 fi
 shift # --
 
-# The runners to pause: folder, service and whether it was running, one entry per board found
-dirs=() services=() was_active=()
+# The runners to pause: folder, service, port and whether it was running, one entry per board found
+dirs=() services=() ports=() was_active=()
 for board in "${boards[@]}"; do
     if ! find_board "$board"; then
         echo "No runner for '$board' on this PC: not paused"
@@ -107,6 +107,7 @@ for board in "${boards[@]}"; do
     fi
     dirs+=("$dir")
     services+=("$service")
+    ports+=("$port")
     if systemctl is-active --quiet "$service"; then was_active+=(true); else was_active+=(false); fi
 done
 
@@ -120,7 +121,7 @@ resume() {
     for i in "${!dirs[@]}"; do
         # -n: no password prompt at the end; if sudo has expired, the guard resumes the runner
         if sudo -n rm -f "$STATE_DIR/$(basename "${dirs[$i]}").paused" 2> /dev/null; then
-            if $was_active && [[ -e "$port" ]]; then
+            if ${was_active[$i]} && [[ -e "${ports[$i]}" ]]; then
                 sudo -n systemctl start "${services[$i]}" && echo "Runner started again: ${services[$i]}"
             fi
         else

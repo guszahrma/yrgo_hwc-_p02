@@ -72,6 +72,12 @@ class BoardSession:
             try:
                 await self.link.connect(timeout_s=3.0)
             except Exception:
+                # connect() opens the port before it asks for mcumgr's parameters: close it, or each
+                # retry leaves one more open
+                try:
+                    await self.link.disconnect()
+                except Exception:
+                    pass
                 self.post("connected", False)
                 await asyncio.sleep(2.0)
                 continue

@@ -61,7 +61,7 @@ std::string stepAfterSelfTestTime(driver::factory::Stub& factory, logic::Logic& 
 std::string createTestedImage(driver::factory::Stub& factory, std::unique_ptr<logic::Logic>& logic,
                               const std::string& behaviour)
 {
-    factory.presetNvsString("selftest", behaviour);
+    factory.presetNvsString("selftestmode", behaviour);
     factory.presetBoot(false);
     return createLogic(factory, logic);
 }
@@ -72,7 +72,7 @@ std::string createTestedImage(driver::factory::Stub& factory, std::unique_ptr<lo
 TEST(LogicSelfTest, ConfirmedImageRunsNoSelfTest)
 {
     driver::factory::Stub factory{};
-    factory.presetNvsString("selftest", "pass");
+    factory.presetNvsString("selftestmode", "pass");
     std::unique_ptr<logic::Logic> logic{};
 
     const std::string output{createLogic(factory, logic)};
@@ -87,7 +87,7 @@ TEST(LogicSelfTest, ConfirmedImageRunsNoSelfTest)
 TEST(LogicSelfTest, NoSelfTestWithoutFirmwareUpdate)
 {
     driver::factory::Stub factory{};
-    factory.presetNvsString("selftest", "fail");
+    factory.presetNvsString("selftestmode", "fail");
     factory.presetBoot(false, false);
     std::unique_ptr<logic::Logic> logic{};
 

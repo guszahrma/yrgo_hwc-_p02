@@ -99,7 +99,7 @@ RAM load, which has no rollback here.
 The steps are done by hand for now: v2 is marked "test me" with `west sign --pad` and written to slot 1 with
 OpenOCD or esptool. With signing and updates over MCUmgr/SMP, the build signs the image, and P02 itself
 writes slot 1 and asks MCUboot for the test (`boot_request_upgrade()`), so these steps go away. P02 confirms or
-reverts by itself only with `selftest pass` or `selftest fail` stored (see the self-test in
+reverts by itself only with `selftestmode pass` or `selftestmode fail` stored (see the self-test in
 [usage.md](usage.md#firmware-update)); with the default `skip`, the test ends in a revert unless you type
 `confirm`.
 

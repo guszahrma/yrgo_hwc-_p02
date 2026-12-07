@@ -154,12 +154,12 @@ class BoardSession:
 
     async def set_self_test(self, behaviour: str) -> None:
         """Sets P02's self-test behaviour, keeps it after a reset, and reads it back from 'status'."""
-        for command in (f"selftest {behaviour}", "store", "status"):
+        for command in (f"selftestmode {behaviour}", "store", "status"):
             await self.send_text(command)
 
     async def set_restart(self, behaviour: str) -> None:
         """Sets P02's restart request behaviour, keeps it after a reset, and reads it back from 'status'."""
-        for command in (f"restart {behaviour}", "store", "status"):
+        for command in (f"restartmode {behaviour}", "store", "status"):
             await self.send_text(command)
 
     async def smp(self, what: str, action, restarts: bool = False) -> Outcome | None:

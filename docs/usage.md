@@ -24,8 +24,8 @@ Then type:
 | `store` | Save blink state, period, the self-test behaviour and the restart request behaviour to non-volatile storage (loaded at startup) |
 | `confirm` | Keep the running firmware after an update. Only on boards with firmware update |
 | `revert` | Go back to the previous firmware while a new one is being tested: P02 shuts down and the board restarts. Only on boards with firmware update |
-| `selftest pass\|fail\|skip` | Demo: choose how the self-test after the next update behaves. Only on boards with firmware update |
-| `restart auto-confirm\|user-confirm` | Demo: choose whether P02 lets a restart requested by the update tool go ahead at once, or waits for `ready`. Only on boards with firmware update |
+| `selftestmode pass\|fail\|skip` | Demo: choose how the self-test after the next update behaves. Only on boards with firmware update |
+| `restartmode auto-confirm\|user-confirm` | Demo: choose whether P02 lets a restart requested by the update tool go ahead at once, or waits for `ready`. Only on boards with firmware update |
 | `ready` | Let a waiting restart request go ahead (with `user-confirm`): P02 shuts down and the board restarts. Only on boards with firmware update |
 | `hang` | Test the [watchdog](#watchdog): the program stops kicking it, as if it had hung, and the board restarts |
 
@@ -50,11 +50,11 @@ Restart request behaviour: auto-confirm (demo)
 * `Second slot`: the version there, `(test at next reset)` when the next reset will start it as a test,
   or `empty`.
 * `Self-test behaviour after next update`: what the new version does when it starts as a test (a demo,
-  set with `selftest`): `pass` keeps it, `fail` goes back to the previous version, `skip` leaves it to
+  set with `selftestmode`): `pass` keeps it, `fail` goes back to the previous version, `skip` leaves it to
   you: `confirm`, `revert`, or reset to go back. `skip` is the default, so nothing is kept unless you
   choose it. Run `store` before the update: the new version reads the saved value.
 * `Restart request behaviour`: what P02 does when the update tool asks the board to restart (a demo, set
-  with `restart`): `auto-confirm` shuts down and lets the restart go ahead at once, `user-confirm`
+  with `restartmode`): `auto-confirm` shuts down and lets the restart go ahead at once, `user-confirm`
   waits for you to type `ready`. `auto-confirm` is the default.
 
 The self-test is simulated: a real product would check here what it controls (that its motors or gates
@@ -88,7 +88,7 @@ continues with the stored settings, as after a reset. P02 does not wait to see w
 right after "Ready for restart" it stops kicking the [watchdog](#watchdog). Normally the client's own
 restart happens before the watchdog's timeout; if it does not, the watchdog restarts the board instead.
 
-With `restart user-confirm` stored, P02 does not shut down by itself. It prints
+With `restartmode user-confirm` stored, P02 does not shut down by itself. It prints
 
 ```
 Restart requested: v2.0.0+0 will be started as a test
@@ -100,7 +100,7 @@ Without it, the update tool gets the answer *busy*, there is no restart, and P02
 not confirmed in time: declined, firmware not changed`.
 
 On the Daisy Seed and on ESP-IDF there is no firmware update: `status` shows `Firmware update: not
-supported`, and `confirm`, `revert`, `selftest`, `restart` and `ready` say so too.
+supported`, and `confirm`, `revert`, `selftestmode`, `restartmode` and `ready` say so too.
 
 ## Watchdog
 

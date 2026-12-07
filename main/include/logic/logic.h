@@ -30,8 +30,8 @@
  * - hang → stops kicking the watchdog, as a hung program would, to test it: the system restarts
  * - confirm → keeps the running firmware after an update
  * - revert → goes back to the previous firmware while a new one is being tested
- * - selftest pass|fail|skip → how the simulated self-test after the next update behaves
- * - restart auto-confirm|user-confirm → whether a restart request is confirmed at once or waits
+ * - selftestmode pass|fail|skip → how the simulated self-test after the next update behaves
+ * - restartmode auto-confirm|user-confirm → whether a restart request is confirmed at once or waits
  *   for 'ready'
  * - ready → confirms a waiting restart request: shuts down and lets the restart go ahead
  *
@@ -103,8 +103,8 @@ private:
     void finishSelfTest() noexcept;
     void stopSelfTest() noexcept;
     void revertToPrevious(const char* line) noexcept;
-    void handleSelfTest(const std::string_view& args) noexcept;
-    void handleRestart(const std::string_view& args) noexcept;
+    void handleSelfTestMode(const std::string_view& args) noexcept;
+    void handleRestartMode(const std::string_view& args) noexcept;
     void handleReady() noexcept;
     void printVersion(const driver::boot::Version& version) noexcept;
     void printSelfTestBehaviour() noexcept;
@@ -117,9 +117,9 @@ private:
     void shutDown() noexcept;
 
     /**
-     * How the simulated self-test after the next update behaves (the command 'selftest'): it passes
-     * and confirms the image, fails and reverts, or is skipped, so someone confirms or reverts by
-     * hand, or the time limit or the next reset reverts.
+     * How the simulated self-test after the next update behaves (the command 'selftestmode'): it
+     * passes and confirms the image, fails and reverts, or is skipped, so someone confirms or
+     * reverts by hand, or the time limit or the next reset reverts.
      */
     enum class SelfTestBehaviour : std::uint8_t
     {
@@ -128,12 +128,12 @@ private:
         Skip,
     };
 
-    /** The name of a self-test behaviour, as stored in NVS and typed after 'selftest'. */
+    /** The name of a self-test behaviour, as stored in NVS and typed after 'selftestmode'. */
     static const char* selfTestName(SelfTestBehaviour behaviour) noexcept;
 
     /**
-     * What happens when the client requests a restart (the command 'restart'): Logic confirms it
-     * at once (shuts down and reports ready), or waits for someone to type 'ready'.
+     * What happens when the client requests a restart (the command 'restartmode'): Logic confirms
+     * it at once (shuts down and reports ready), or waits for someone to type 'ready'.
      */
     enum class RestartBehaviour : std::uint8_t
     {
@@ -141,7 +141,7 @@ private:
         UserConfirm,
     };
 
-    /** The name of a restart request behaviour, as stored in NVS and typed after 'restart'. */
+    /** The name of a restart request behaviour, as stored in NVS and typed after 'restartmode'. */
     static const char* restartName(RestartBehaviour behaviour) noexcept;
 
     /** One line of input from the serial port, including the terminating '\0'. */
@@ -185,8 +185,8 @@ private:
     bool myBlinkState;              // false for off, true for on
     bool myHung;                    // true after 'hang': the watchdog is no longer kicked
     bool myRestarting; // true after setReadyForRestart() went ahead: commands are rejected
-    SelfTestBehaviour mySelfTestBehaviour; // The self-test after the next update ('selftest')
-    RestartBehaviour myRestartBehaviour;   // What a restart request does ('restart')
+    SelfTestBehaviour mySelfTestBehaviour; // The self-test after the next update ('selftestmode')
+    RestartBehaviour myRestartBehaviour;   // What a restart request does ('restartmode')
     bool myRestartWaiting;     // true while a restart request waits for 'ready' (user-confirm)
     bool mySelfTestRunning;    // true while the simulated self-test waits for its result
     const char* myBoard;       // Board, from the factory (printed by 'status')

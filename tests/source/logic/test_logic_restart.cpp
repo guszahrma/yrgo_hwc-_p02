@@ -219,7 +219,7 @@ namespace
  */
 void createUserConfirm(driver::factory::Stub& factory, std::unique_ptr<logic::Logic>& logic)
 {
-    factory.presetNvsString("restart", "user-confirm");
+    factory.presetNvsString("restartmode", "user-confirm");
     createLogic(factory, logic);
 }
 } // namespace
@@ -353,7 +353,7 @@ TEST(LogicRestartUserConfirm, SwitchingToAutoConfirmWhileWaitingShutsDownOnce)
 
     // The request is still there: the next pass confirms it at once, and too late
     factory.boot().simulateRestartTimedOut(true);
-    std::string output{sendCommand(factory, *logic, "restart auto-confirm")};
+    std::string output{sendCommand(factory, *logic, "restartmode auto-confirm")};
     output += stepWithoutInput(*logic);
     EXPECT_TRUE(contains(output, "Restart declined (too late)"));
     EXPECT_EQ(1U, factory.boot().setReadyForRestartCount());

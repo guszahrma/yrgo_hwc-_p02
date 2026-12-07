@@ -163,10 +163,10 @@ void Logic::step() noexcept
             handleConfirm();
         else if (cmd == "revert")
             handleRevert();
-        else if (cmd == "selftest")
-            handleSelfTest(args);
-        else if (cmd == "restart")
-            handleRestart(args);
+        else if (cmd == "selftestmode")
+            handleSelfTestMode(args);
+        else if (cmd == "restartmode")
+            handleRestartMode(args);
         else if (cmd == "ready")
             handleReady();
         else
@@ -211,9 +211,9 @@ void Logic::handleHelp() noexcept
             "  confirm  (keeps the running firmware after an update)\r\n"
             "  revert  (goes back to the previous firmware while a new one is "
             "being tested)\r\n"
-            "  selftest pass|fail|skip  (demo: how the self-test after the next "
+            "  selftestmode pass|fail|skip  (demo: how the self-test after the next "
             "update behaves; save with 'store')\r\n"
-            "  restart auto-confirm|user-confirm  (demo: whether a restart request "
+            "  restartmode auto-confirm|user-confirm  (demo: whether a restart request "
             "is confirmed at once or waits for 'ready'; save with 'store')\r\n"
             "  ready  (confirms a waiting restart request: shuts down and lets the "
             "restart go ahead)\r\n");
@@ -350,8 +350,8 @@ void Logic::handleStore() noexcept
 
     myNvsUserSettingsStorage->setString("blink_state", myBlinkState ? "on" : "off");
     myNvsUserSettingsStorage->setString("blink_period", std::to_string(myPeriodLengthMs));
-    myNvsUserSettingsStorage->setString("selftest", selfTestName(mySelfTestBehaviour));
-    myNvsUserSettingsStorage->setString("restart", restartName(myRestartBehaviour));
+    myNvsUserSettingsStorage->setString("selftestmode", selfTestName(mySelfTestBehaviour));
+    myNvsUserSettingsStorage->setString("restartmode", restartName(myRestartBehaviour));
 
     mySerialDriver->print("Storing current state to non-volatile memory...\r\n");
 }
@@ -516,9 +516,9 @@ void Logic::revertToPrevious(const char* const line) noexcept
 }
 
 // --------------------------------------------------------------------------------
-void Logic::handleSelfTest(const std::string_view& args) noexcept
+void Logic::handleSelfTestMode(const std::string_view& args) noexcept
 {
-    mySerialDriver->print("\r\nHandling 'selftest' command...\r\n");
+    mySerialDriver->print("\r\nHandling 'selftestmode' command...\r\n");
 
     if (!myBoot->isUpdateSupported())
     {
@@ -546,16 +546,16 @@ void Logic::handleSelfTest(const std::string_view& args) noexcept
     }
     else
     {
-        mySerialDriver->print("Usage: selftest pass|fail|skip\r\n");
+        mySerialDriver->print("Usage: selftestmode pass|fail|skip\r\n");
         return;
     }
     mySerialDriver->print(" Save with 'store' to keep it after a reset\r\n");
 }
 
 // --------------------------------------------------------------------------------
-void Logic::handleRestart(const std::string_view& args) noexcept
+void Logic::handleRestartMode(const std::string_view& args) noexcept
 {
-    mySerialDriver->print("\r\nHandling 'restart' command...\r\n");
+    mySerialDriver->print("\r\nHandling 'restartmode' command...\r\n");
 
     if (!myBoot->isUpdateSupported())
     {
@@ -577,7 +577,7 @@ void Logic::handleRestart(const std::string_view& args) noexcept
     }
     else
     {
-        mySerialDriver->print("Usage: restart auto-confirm|user-confirm\r\n");
+        mySerialDriver->print("Usage: restartmode auto-confirm|user-confirm\r\n");
         return;
     }
     mySerialDriver->print(" Save with 'store' to keep it after a reset\r\n");
@@ -679,13 +679,16 @@ void Logic::loadStoredUserSettings() noexcept
     myBlinkState = (blinkState == "on");
 
     // Missing or unknown gives skip: an update is not kept unless someone chooses it
-    if (!(myNvsUserSettingsStorage->getString("selftest", selfTest))) { selfTest = "skip"; }
+    if (!(myNvsUserSettingsStorage->getString("selftestmode", selfTest))) { selfTest = "skip"; }
     mySelfTestBehaviour = ("pass" == selfTest)   ? SelfTestBehaviour::Pass
                           : ("fail" == selfTest) ? SelfTestBehaviour::Fail
                                                  : SelfTestBehaviour::Skip;
 
     // Missing or unknown gives auto-confirm: a restart request goes ahead, as without the setting
-    if (!(myNvsUserSettingsStorage->getString("restart", restart))) { restart = "auto-confirm"; }
+    if (!(myNvsUserSettingsStorage->getString("restartmode", restart)))
+    {
+        restart = "auto-confirm";
+    }
     myRestartBehaviour =
         ("user-confirm" == restart) ? RestartBehaviour::UserConfirm : RestartBehaviour::AutoConfirm;
 

@@ -280,6 +280,27 @@ jobs:
             build-zephyr/nucleo-app/app/zephyr/zephyr.elf
           if-no-files-found: error
           retention-days: 3
+      # The firmware update hardware test's builds: v1 and v2 by_product and v2 by_client, signed with
+      # MCUboot's demo key (no secret needed) and with fuz's 20 s time limit, as the demo app's; and the
+      # images for the wrong cases, signed again from v2 (tools/hil/fw_update_images.py)
+      - name: Build the firmware update test's demo builds
+        run: |
+          source tools/zephyr_env.sh
+          tools/fw_update_demo/build_demo.sh nucleo 1.0.0 by_product demo_key
+          tools/fw_update_demo/build_demo.sh nucleo 2.0.0 by_product demo_key
+          tools/fw_update_demo/build_demo.sh nucleo 2.0.0 by_client demo_key
+          python3 tools/hil/fw_update_images.py --build zephyr/app/build/nucleo_g0b1re_v2.0.0_by_product_demo_key --out zephyr/app/build/fw_update_images
+      - name: Upload the firmware update test's images
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-zephyr-nucleo-fw-update
+          path: |
+            zephyr/app/build/nucleo_g0b1re_v*_demo_key/mcuboot/zephyr/zephyr.hex
+            zephyr/app/build/nucleo_g0b1re_v*_demo_key/app/zephyr/zephyr.signed.hex
+            zephyr/app/build/nucleo_g0b1re_v*_demo_key/app/zephyr/zephyr.signed.bin
+            zephyr/app/build/fw_update_images/
+          if-no-files-found: error
+          retention-days: 3
 
   # The Ztest apps in zephyr/tests on native_sim: Zephyr's drivers with simulated hardware, no board.
   zephyr-tests:
@@ -336,6 +357,9 @@ jobs:
       # The firmware update demo app's model (tools/fw_update_demo/test_*.py), standard library only
       - name: Run the tests of the firmware update demo app
         run: python3 -m unittest discover -s tools/fw_update_demo -p "test_*.py" -v
+      # The firmware update hardware test's image tool (tools/hil/test_*.py), standard library only
+      - name: Run the tests of the hardware test tools
+        run: python3 -m unittest discover -s tools/hil -p "test_*.py" -v
 
   # Flashes the ESP-IDF firmware from esp-idf-build-nano on a Nano ESP32 and tests P02 over USB serial.
   # Runs on a self-hosted runner with the label arduino_nano_esp32 (the board attached through usbipd, port
@@ -450,3 +474,38 @@ jobs:
           -c "program app/zephyr/zephyr.signed.hex verify reset exit"
       - name: Test P02 over serial
         run: python3 tools/hil/p02_test.py --port "$PORT" --board nucleo_g0b1re --platform Zephyr
+
+  # Firmware updates on the Nucleo, the right and the wrong cases (tools/hil/fw_update_test.py): after
+  # the quick test, on the same runner, so a board that fails it is not tested further.
+  hardware-test-nucleo-fw-update:
+    name: Test firmware updates on the Nucleo-G0B1RE
+    runs-on: [self-hosted, nucleo_g0b1re]
+    # ~10 min when all goes well; a hung board would otherwise hold the runner for GitHub's 6 hours
+    timeout-minutes: 25
+    needs: [zephyr-build-nucleo, hardware-test-nucleo]
+    concurrency:
+      group: hardware-test-nucleo-fw-update
+      cancel-in-progress: false
+    env:
+      PORT: /dev/tty_nucleo_g0b1re
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Download firmware
+        uses: actions/download-artifact@v7
+        with:
+          name: firmware-zephyr-nucleo-fw-update
+          path: fw-update
+      - name: Check that the board is attached
+        run: |
+          test -e "$PORT" || { echo "::error::$PORT not found: is the Nucleo attached (usbipd attach)?"; exit 1; }
+          if fuser "$PORT" 2>/dev/null; then echo "::error::$PORT is in use (tio or a monitor open?)"; exit 1; fi
+      # smpclient for SMP (comes with smpmgr, as in tools/zephyr_setup.sh), in a venv of the job's own
+      - name: Install smpclient
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet smpmgr
+      - name: Test firmware updates
+        run: >-
+          "$RUNNER_TEMP/venv/bin/python" tools/hil/fw_update_test.py --port "$PORT"
+          --builds fw-update --images fw-update/fw_update_images

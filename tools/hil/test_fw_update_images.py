@@ -2,7 +2,7 @@
 
 import unittest
 
-from fw_update_images import changed, has_key, sign_command
+from fw_update_images import board_of, changed, has_key, sign_command, with_slot_size
 
 NINJA = (
     "  POST_BUILD = cd /b/app/zephyr && /usr/bin/cmake -E copy zephyr_final.map zephyr.map && "
@@ -44,6 +44,15 @@ class Changed(unittest.TestCase):
         result = changed(self.command, board="b", key="other.pem", source="in.bin", target="out.bin")
         self.assertEqual(result[result.index("--key") + 1], "other.pem")
         self.assertNotIn("/m/root-ec-p256.pem", result)
+
+    def test_slot_size(self):
+        result = with_slot_size(self.command, 409600)
+        self.assertEqual(result[result.index("--slot-size") + 1], "409600")
+        self.assertEqual(len(result), len(self.command))
+
+    def test_board_of(self):
+        self.assertEqual(board_of(self.command), "nucleo_g0b1re/stm32g0b1xx")
+        self.assertIsNone(board_of(changed(self.command, board=None, key=None, source="i", target="o")))
 
 
 if __name__ == "__main__":

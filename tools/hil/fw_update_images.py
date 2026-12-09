@@ -11,6 +11,13 @@ build.ninja), changed for each case, and writes into <folder>:
     other_key.bin    signed with a key of its own (MCUboot from a demo_key build does not start it);
                      only when the build is signed
     too_large.bin    the signed image padded to one sector more than slot 1 (mcumgr refuses the upload)
+    over_upload_limit.bin
+                     the signed image padded to half a sector under slot 1: over mcumgr's limit for an
+                     upload (slot 1 minus MCUboot's trailer, fuz #43), so refused at its first request
+    over_boot_limit.bin
+                     signed again with its code padded to a quarter sector over the build's size check
+                     (MCUboot's limit, tools/check_image_size.py), but under mcumgr's: the upload passes,
+                     and MCUboot should not start it
     layout.json      where MCUboot and the slots are, for flashing on the runner (no devicetree there)
 
 Run in the Zephyr environment (imgtool and the devicetree package), e.g. in CI's build job.
@@ -27,7 +34,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fw_update_demo"))
+from check_image_size import load_edt, measure, partition  # noqa: E402
 from flash import read_layout  # noqa: E402
 
 # A board target that is not the Nucleo's, as Zephyr writes it (fuz compares all of it)
@@ -65,6 +74,16 @@ def changed(command: list[str], *, board: str | None, key: str | None, source: s
     return result + [source, target]
 
 
+def with_slot_size(command: list[str], size: int) -> list[str]:
+    """The command with another --slot-size, the size imgtool checks the image against."""
+    i = command.index("--slot-size")
+    return command[: i + 1] + [str(size)] + command[i + 2 :]
+
+
+def board_of(command: list[str]) -> str | None:
+    return command[command.index(BOARD_TLV) + 1] if BOARD_TLV in command else None
+
+
 def has_key(command: list[str]) -> bool:
     return "--key" in command
 
@@ -80,8 +99,8 @@ def main() -> int:
     source = str(app / "zephyr" / "zephyr.bin")
     args.out.mkdir(parents=True, exist_ok=True)
 
-    def sign(name: str, board: str | None, key: str | None = None) -> None:
-        subprocess.run(changed(command, board=board, key=key, source=source, target=str(args.out / name)), check=True)
+    def sign(name: str, board: str | None, key: str | None = None, code: str = source) -> None:
+        subprocess.run(changed(command, board=board, key=key, source=code, target=str(args.out / name)), check=True)
 
     sign("other_board.bin", OTHER_BOARD)
     sign("no_board.bin", None)
@@ -90,13 +109,30 @@ def main() -> int:
         with tempfile.TemporaryDirectory() as folder:
             key = str(Path(folder) / "other_key.pem")
             subprocess.run(imgtool + ["keygen", "-k", key, "-t", "ecdsa-p256"], check=True)
-            board = command[command.index(BOARD_TLV) + 1]
-            sign("other_key.bin", board, key)
+            sign("other_key.bin", board_of(command), key)
 
     layout = read_layout(args.build)
-    sector = 2048  # the Nucleo's flash sector; any size over the slot will do
+    _, sector = partition(load_edt(app), "slot1_partition")
     signed = (app / "zephyr" / "zephyr.signed.bin").read_bytes()
     (args.out / "too_large.bin").write_bytes(signed + b"\xff" * (layout.slot1.size + sector - len(signed)))
+    upload_limit = layout.slot1.size - sector  # mcumgr's: slot 1 minus MCUboot's trailer (one sector here)
+    padded = signed + b"\xff" * (layout.slot1.size - sector // 2 - len(signed))
+    (args.out / "over_upload_limit.bin").write_bytes(padded)
+
+    # Larger code, so that MCUboot's header says the image does not fit (padding after the TLVs would not)
+    measurement = measure(args.build)
+    _, boot_limit = measurement.limit
+    target = boot_limit + sector // 4
+    if not target < upload_limit:
+        raise SystemExit(f"no room between MCUboot's limit ({boot_limit} B) and mcumgr's ({upload_limit} B)")
+    command = with_slot_size(command, 2 * layout.slot1.size)  # imgtool's own check would refuse it
+    with tempfile.TemporaryDirectory() as folder:
+        code = Path(folder) / "zephyr.bin"
+        code.write_bytes(Path(source).read_bytes() + bytes(target - measurement.used))
+        sign("over_boot_limit.bin", board_of(command), code=str(code))
+    size = len((args.out / "over_boot_limit.bin").read_bytes())
+    if not boot_limit < size < upload_limit:
+        raise SystemExit(f"over_boot_limit.bin is {size} B, not between {boot_limit} B and {upload_limit} B")
     (args.out / "layout.json").write_text(json.dumps(dataclasses.asdict(layout), indent=2) + "\n")
     return 0
 

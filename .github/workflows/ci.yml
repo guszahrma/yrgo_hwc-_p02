@@ -280,8 +280,8 @@ jobs:
             build-zephyr/nucleo-app/app/zephyr/zephyr.elf
           if-no-files-found: error
           retention-days: 3
-      # The firmware update hardware test's builds: v1 and v2 by_product and v2 by_client, signed with
-      # MCUboot's demo key (no secret needed) and with fuz's 20 s time limit, as the demo app's; and the
+      # The firmware update hardware test's builds: v1 by_product and v2 in each confirm mode, signed
+      # with MCUboot's demo key (no secret needed) and with fuz's 20 s time limit, as the demo app's; and the
       # images for the wrong cases, signed again from v2 (tools/hil/fw_update_images.py)
       - name: Build the firmware update test's demo builds
         run: |
@@ -289,6 +289,8 @@ jobs:
           tools/fw_update_demo/build_demo.sh nucleo 1.0.0 by_product demo_key
           tools/fw_update_demo/build_demo.sh nucleo 2.0.0 by_product demo_key
           tools/fw_update_demo/build_demo.sh nucleo 2.0.0 by_client demo_key
+          tools/fw_update_demo/build_demo.sh nucleo 2.0.0 by_any demo_key
+          tools/fw_update_demo/build_demo.sh nucleo 2.0.0 at_boot demo_key
           python3 tools/hil/fw_update_images.py --build zephyr/app/build/nucleo_g0b1re_v2.0.0_by_product_demo_key --out zephyr/app/build/fw_update_images
       - name: Upload the firmware update test's images
         uses: actions/upload-artifact@v7
@@ -480,7 +482,7 @@ jobs:
   hardware-test-nucleo-fw-update:
     name: Test firmware updates on the Nucleo-G0B1RE
     runs-on: [self-hosted, nucleo_g0b1re]
-    # ~10 min when all goes well; a hung board would otherwise hold the runner for GitHub's 6 hours
+    # ~9 min when all goes well; a hung board would otherwise hold the runner for GitHub's 6 hours
     timeout-minutes: 25
     needs: [zephyr-build-nucleo, hardware-test-nucleo]
     concurrency:

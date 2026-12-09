@@ -509,5 +509,5 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet smpmgr
       - name: Test firmware updates
         run: >-
-          "$RUNNER_TEMP/venv/bin/python" tools/hil/fw_update_test.py --port "$PORT"
+          "$RUNNER_TEMP/venv/bin/python" -u tools/hil/fw_update_test.py --port "$PORT"
           --builds fw-update --images fw-update/fw_update_images

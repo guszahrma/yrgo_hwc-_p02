@@ -273,7 +273,7 @@ async def self_test_pass(rig: Rig) -> None:
     await rig.wait_line("Self-test running (simulated): passes", BOOT_S, since)
     await rig.wait_line("Self-test passed", SELF_TEST_S + 3, since)
     await rig.wait_running("2.0.0", True, 5)
-    await rig.command("confirm", "Firmware 2.0.0 is already confirmed")
+    await rig.command("confirm", "Firmware v2.0.0+0 is already confirmed")
     since = len(rig.lines)
     expect((await rig.restart()).ok, "restart refused")
     await rig.wait_start(since)
@@ -353,7 +353,7 @@ async def client_confirms(rig: Rig) -> None:
     print(f"    {outcome.text}")
     expect(outcome.ok, "the client's confirm refused")
     await rig.wait_running("2.0.0", True, 5)
-    await rig.command("confirm", "Firmware 2.0.0 is already confirmed")
+    await rig.command("confirm", "Firmware v2.0.0+0 is already confirmed")
     since = len(rig.lines)
     expect((await rig.restart()).ok, "restart refused")
     await rig.wait_start(since)
@@ -396,8 +396,8 @@ async def restart_ready(rig: Rig) -> None:
 
 async def confirm_confirmed(rig: Rig) -> None:
     """20: v1 by_product, confirmed: P02's 'confirm' says it is already confirmed, 'revert' that there is nothing to go back to."""
-    await rig.command("confirm", "Firmware 1.0.0 is already confirmed")
-    await rig.command("revert", "Firmware 1.0.0 is confirmed: nothing to go back to")
+    await rig.command("confirm", "Firmware v1.0.0+0 is already confirmed")
+    await rig.command("revert", "Firmware v1.0.0+0 is confirmed: nothing to go back to")
     await rig.wait_running("1.0.0", True, 5)
 
 
@@ -411,7 +411,32 @@ async def any_confirms(rig: Rig) -> None:
     print(f"    {outcome.text}")
     expect(outcome.ok, "the client's confirm refused")
     await rig.wait_running("2.0.0", True, 5)
-    await rig.command("confirm", "Firmware 2.0.0 is already confirmed")
+    await rig.command("confirm", "Firmware v2.0.0+0 is already confirmed")
+
+
+async def any_product_confirms(rig: Rig) -> None:
+    """23: v2 by_any, 'selftestmode pass': P02's self-test confirms v2; then the client's confirm is accepted, and v2 is kept after a restart."""
+    await rig.settings(selftest="pass", restart="auto-confirm")
+    since = await rig.start_test("v2_by_any")
+    await rig.wait_line("Self-test passed", BOOT_S + SELF_TEST_S, since)
+    await rig.wait_running("2.0.0", True, 5)
+    outcome = await rig.link.confirm_running()
+    print(f"    {outcome.text}")
+    expect(outcome.ok, "the client's confirm refused after P02's")
+    since = len(rig.lines)
+    expect((await rig.restart()).ok, "restart refused")
+    await rig.wait_start(since)
+    await rig.wait_running("2.0.0", True, BOOT_S)
+
+
+async def any_nobody_confirms(rig: Rig) -> None:
+    """24: v2 by_any, 'selftestmode skip': nobody confirms, the client restarts, v1 comes back."""
+    await rig.settings(selftest="skip", restart="auto-confirm")
+    since = await rig.start_test("v2_by_any")
+    await rig.wait_line("Self-test skipped", BOOT_S, since)
+    await rig.wait_running("2.0.0", False, 5)
+    expect((await rig.restart()).ok, "restart refused")
+    await rig.wait_running("1.0.0", True, BOOT_S)
 
 
 async def confirmed_at_boot(rig: Rig) -> None:
@@ -423,8 +448,8 @@ async def confirmed_at_boot(rig: Rig) -> None:
     await rig.quiet(SELF_TEST_S + 2)
     expect(not any("Self-test running" in line for line in rig.lines[since:]), "a self-test ran on a confirmed image")
     await rig.wait_running("2.0.0", True, 5)
-    await rig.command("revert", "Firmware 2.0.0 is confirmed: nothing to go back to")
-    await rig.command("confirm", "Firmware 2.0.0 is already confirmed")
+    await rig.command("revert", "Firmware v2.0.0+0 is confirmed: nothing to go back to")
+    await rig.command("confirm", "Firmware v2.0.0+0 is already confirmed")
 
 
 async def refused_by_board_check(rig: Rig, name: str) -> None:
@@ -504,12 +529,14 @@ CASES: list[tuple[str, Callable[[Rig], Awaitable[None]]]] = [
     ("8 v2 by_product: revert command", revert_command),
     ("9 v2 by_product: hang during the self-test", hang_during_self_test),
     ("11 v2 by_client: client reverts", client_reverts),
+    ("24 v2 by_any: nobody confirms, the client restarts", any_nobody_confirms),
     ("12 v1 by_product: restart declined", restart_declined),
     ("13 v1 by_product: restart after ready", restart_ready),
     ("4 v2 by_product: self-test passes", self_test_pass),
     ("5 v2 by_product: client refused during the test", client_refused_during_test),
     ("10 v2 by_client: client confirms", client_confirms),
     ("18 v2 by_any: client confirms during the test", any_confirms),
+    ("23 v2 by_any: P02 confirms first", any_product_confirms),
     ("19 v2 at_boot: confirmed at start", confirmed_at_boot),
 ]
 

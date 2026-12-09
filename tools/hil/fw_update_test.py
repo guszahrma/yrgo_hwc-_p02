@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -49,6 +50,7 @@ FLASHER = Flasher("openocd", "board/st_nucleo_g0.cfg")
 # A hardware reset through the ST-Link, as close to a power cut as CI gets (the board keeps its power)
 RESET = ["openocd", "-f", FLASHER.target, "-c", "init", "-c", "reset run", "-c", "shutdown"]
 
+GITHUB = os.environ.get("GITHUB_ACTIONS") == "true"  # running in CI
 CONFIRM_TIMEOUT_S = 20  # fuz's CONFIG_FUZ_CONFIRM_TIMEOUT_MS in the demo builds
 SELF_TEST_S = 5  # Logic's SelfTestDurationMs
 # From a restart to P02 answering SMP again, MCUboot's swap or revert included
@@ -502,7 +504,7 @@ async def reset_during_swap(rig: Rig) -> None:
 # --- 3. wrong images: the board check, the upload limits and MCUboot refuse them ----------------
 
 
-async def refused_by_board_check(rig: Rig, name: str) -> None:
+async def refused_after_upload_by_fuz(rig: Rig, name: str) -> None:
     image = rig.image(name)
     expect((await rig.upload(image)).ok, "upload refused (fuz checks the board after it)")
     slots = await rig.slots()
@@ -514,7 +516,7 @@ async def refused_by_board_check(rig: Rig, name: str) -> None:
     await rig.wait_running("1.0.0", True, 5)
 
 
-async def refused_at_first_request(rig: Rig, name: str) -> None:
+async def refused_at_first_request_by_mcumgr(rig: Rig, name: str) -> None:
     started = time.monotonic()
     outcome = await rig.upload(rig.image(name))
     # rc 30: IMG_MGMT_ERR_INVALID_IMAGE_TOO_LARGE
@@ -523,7 +525,7 @@ async def refused_at_first_request(rig: Rig, name: str) -> None:
     await rig.wait_running("1.0.0", True, 5)
 
 
-async def not_started(rig: Rig, name: str) -> None:
+async def refused_at_restart_by_mcuboot(rig: Rig, name: str) -> None:
     """Uploads, marks for test and restarts; MCUboot must not start the image, so v1 runs at the first start."""
     since = await rig.start_test(name)
     await rig.wait_start(since)
@@ -534,34 +536,34 @@ async def not_started(rig: Rig, name: str) -> None:
 
 async def other_board(rig: Rig) -> None:
     """3.1: v2 by_product signed again for another board: erased after the upload, image test refused, v1 runs on."""
-    await refused_by_board_check(rig, "other_board.bin")
+    await refused_after_upload_by_fuz(rig, "other_board.bin")
 
 
 async def no_board(rig: Rig) -> None:
     """3.2: v2 by_product signed again without a board target: erased after the upload, image test refused, v1 runs on."""
-    await refused_by_board_check(rig, "no_board.bin")
+    await refused_after_upload_by_fuz(rig, "no_board.bin")
 
 
 async def too_large(rig: Rig) -> None:
     """3.3: v2 by_product padded to more than slot 1: the upload is refused at its first request."""
-    await refused_at_first_request(rig, "too_large.bin")
+    await refused_at_first_request_by_mcumgr(rig, "too_large.bin")
 
 
 async def over_upload_limit(rig: Rig) -> None:
     """3.4: v2 by_product padded to more than slot 1 minus MCUboot's trailer: the upload is refused at its first request."""
-    await refused_at_first_request(rig, "over_upload_limit.bin")
+    await refused_at_first_request_by_mcumgr(rig, "over_upload_limit.bin")
 
 
 async def other_key(rig: Rig) -> None:
     """3.5: v2 by_product signed again with another key: MCUboot does not start it, v1 runs on."""
     await rig.settings(selftest="skip", restart="auto-confirm")
-    await not_started(rig, "other_key.bin")
+    await refused_at_restart_by_mcuboot(rig, "other_key.bin")
 
 
 async def over_boot_limit(rig: Rig) -> None:
     """3.6: v2 by_product with code too large for MCUboot but not for mcumgr: uploaded and marked for test, MCUboot does not start it, v1 runs on."""
     await rig.settings(selftest="skip", restart="auto-confirm")
-    await not_started(rig, "over_boot_limit.bin")
+    await refused_at_restart_by_mcuboot(rig, "over_boot_limit.bin")
 
 
 # The order keeps the flashing down: the cases that keep v2 come last, each followed by a flash
@@ -607,15 +609,19 @@ async def run(args: argparse.Namespace) -> int:
             if name in skipped or (args.only and not any(name.startswith(n + " ") for n in args.only)):
                 continue
             ran += 1
-            print(f"\n=== {name}: {case.__doc__.split(': ', 1)[1]}")
+            # In GitHub Actions, each case is a group that can be folded; PASS or FAIL comes after it, so it shows
+            print(f"\n{'::group::' if GITHUB else ''}=== {name}: {case.__doc__.split(': ', 1)[1]}")
             started = time.monotonic()
             try:
                 await rig.start_from_v1()
                 await case(rig)
-                print(f"PASS: {name} ({time.monotonic() - started:.0f} s)")
+                result = f"PASS: {name} ({time.monotonic() - started:.0f} s)"
             except Exception as e:  # Failed, or the board stopped answering
                 failures.append(name)
-                print(f"FAIL: {name}: {e}")
+                result = f"FAIL: {name}: {e}"
+            if GITHUB:
+                print("::endgroup::")
+            print(result)
     finally:
         await rig.disconnect()
     for name in skipped:

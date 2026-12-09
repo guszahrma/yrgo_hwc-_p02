@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import re
 import subprocess
@@ -45,6 +46,8 @@ BUILDS = {
 # (too_large.bin) or to more than mcumgr's limit for an upload (over_upload_limit.bin); and with its code
 # padded to more than MCUboot's limit but less than mcumgr's (over_boot_limit.bin).
 FLASHER = Flasher("openocd", "board/st_nucleo_g0.cfg")
+# A hardware reset through the ST-Link, as close to a power cut as CI gets (the board keeps its power)
+RESET = ["openocd", "-f", FLASHER.target, "-c", "init", "-c", "reset run", "-c", "shutdown"]
 
 CONFIRM_TIMEOUT_S = 20  # fuz's CONFIG_FUZ_CONFIRM_TIMEOUT_MS in the demo builds
 SELF_TEST_S = 5  # Logic's SelfTestDurationMs
@@ -241,13 +244,13 @@ class Rig:
         return since
 
 
-# --- the cases ----------------------------------------------------------------------------------
+# --- 1. updates: self-test, confirm, revert and the restart request -----------------------------
 # Each starts from v1 by_product running and confirmed; the name says which image it tests and its
 # confirm mode. (number, name, function)
 
 
 async def upload_text_and_slot1(rig: Rig) -> None:
-    """1-3: v2 by_product uploaded while 'status' is sent; slot 1 shows v2; confirming slot 1 before it ran is refused."""
+    """1.1: v2 by_product uploaded while 'status' is sent; slot 1 shows v2; confirming slot 1 before it ran is refused."""
     image = rig.image("v2_by_product")
     upload = asyncio.create_task(rig.link.upload(image, lambda done, total: None))
     await asyncio.sleep(3)
@@ -267,7 +270,7 @@ async def upload_text_and_slot1(rig: Rig) -> None:
 
 
 async def self_test_pass(rig: Rig) -> None:
-    """4: v2 by_product, 'selftestmode pass': v2 starts as a test, confirms itself and is kept after a restart."""
+    """1.2: v2 by_product, 'selftestmode pass': v2 starts as a test, confirms itself and is kept after a restart."""
     await rig.settings(selftest="pass", restart="auto-confirm")
     since = await rig.start_test("v2_by_product")
     await rig.wait_line("Self-test running (simulated): passes", BOOT_S, since)
@@ -281,7 +284,7 @@ async def self_test_pass(rig: Rig) -> None:
 
 
 async def client_refused_during_test(rig: Rig) -> None:
-    """5: v2 by_product: the client's image test and confirm are refused while v2 is a test; after P02's 'confirm' the client's is accepted, and v2 is kept after a restart."""
+    """1.3: v2 by_product: the client's image test and confirm are refused while v2 is a test; after P02's 'confirm' the client's is accepted, and v2 is kept after a restart."""
     await rig.settings(selftest="skip", restart="auto-confirm")
     since = await rig.start_test("v2_by_product")
     await rig.wait_line("Self-test skipped", BOOT_S, since)
@@ -305,7 +308,7 @@ async def client_refused_during_test(rig: Rig) -> None:
 
 
 async def self_test_fail(rig: Rig) -> None:
-    """6: v2 by_product, 'selftestmode fail': v2 reverts itself, v1 runs confirmed."""
+    """1.4: v2 by_product, 'selftestmode fail': v2 reverts itself, v1 runs confirmed."""
     await rig.settings(selftest="fail", restart="auto-confirm")
     since = await rig.start_test("v2_by_product")
     await rig.wait_line("Self-test running (simulated): fails", BOOT_S, since)
@@ -314,7 +317,7 @@ async def self_test_fail(rig: Rig) -> None:
 
 
 async def time_limit(rig: Rig) -> None:
-    """7: v2 by_product, 'selftestmode skip' and no decision: fuz restarts after its time limit, v1 comes back."""
+    """1.5: v2 by_product, 'selftestmode skip' and no decision: fuz restarts after its time limit, v1 comes back."""
     await rig.settings(selftest="skip", restart="auto-confirm")
     since = await rig.start_test("v2_by_product")
     await rig.wait_line("Self-test skipped", BOOT_S, since)
@@ -326,7 +329,7 @@ async def time_limit(rig: Rig) -> None:
 
 
 async def revert_command(rig: Rig) -> None:
-    """8: v2 by_product, 'selftestmode skip', then P02's 'revert': v1 comes back."""
+    """1.6: v2 by_product, 'selftestmode skip', then P02's 'revert': v1 comes back."""
     await rig.settings(selftest="skip", restart="auto-confirm")
     since = await rig.start_test("v2_by_product")
     await rig.wait_line("Self-test skipped", BOOT_S, since)
@@ -335,7 +338,7 @@ async def revert_command(rig: Rig) -> None:
 
 
 async def hang_during_self_test(rig: Rig) -> None:
-    """9: v2 by_product, 'selftestmode pass' and 'hang' before it passes: no decision, the watchdog's restart reverts."""
+    """1.7: v2 by_product, 'selftestmode pass' and 'hang' before it passes: no decision, the watchdog's restart reverts."""
     await rig.settings(selftest="pass", restart="auto-confirm")
     since = await rig.start_test("v2_by_product")
     await rig.wait_line("Self-test running (simulated): passes", BOOT_S, since)
@@ -345,7 +348,7 @@ async def hang_during_self_test(rig: Rig) -> None:
 
 
 async def client_confirms(rig: Rig) -> None:
-    """10: v2 by_client: P02's self-test waits for the client; the client's confirm keeps v2, and then P02's says already confirmed."""
+    """1.8: v2 by_client: P02's self-test waits for the client; the client's confirm keeps v2, and then P02's says already confirmed."""
     await rig.settings(selftest="pass", restart="auto-confirm")
     since = await rig.start_test("v2_by_client")
     await rig.wait_line("only the client may confirm", BOOT_S + SELF_TEST_S, since)
@@ -361,7 +364,7 @@ async def client_confirms(rig: Rig) -> None:
 
 
 async def client_reverts(rig: Rig) -> None:
-    """11: v2 by_client: the client restarts without confirming, v1 comes back."""
+    """1.9: v2 by_client: the client restarts without confirming, v1 comes back."""
     await rig.settings(selftest="skip", restart="auto-confirm")
     since = await rig.start_test("v2_by_client")
     await rig.wait_line("Self-test skipped", BOOT_S, since)
@@ -371,7 +374,7 @@ async def client_reverts(rig: Rig) -> None:
 
 
 async def restart_declined(rig: Rig) -> None:
-    """12: v1 by_product, 'restartmode user-confirm' and no 'ready': the client gets busy, v1 runs on."""
+    """1.10: v1 by_product, 'restartmode user-confirm' and no 'ready': the client gets busy, v1 runs on."""
     await rig.settings(selftest="skip", restart="user-confirm")
     since = len(rig.lines)
     outcome = await rig.restart()
@@ -382,7 +385,7 @@ async def restart_declined(rig: Rig) -> None:
 
 
 async def restart_ready(rig: Rig) -> None:
-    """13: v1 by_product, 'restartmode user-confirm' and 'ready': the board restarts."""
+    """1.11: v1 by_product, 'restartmode user-confirm' and 'ready': the board restarts."""
     await rig.settings(selftest="skip", restart="user-confirm")
     since = len(rig.lines)
     restart = asyncio.create_task(rig.link.reset())
@@ -395,14 +398,14 @@ async def restart_ready(rig: Rig) -> None:
 
 
 async def confirm_confirmed(rig: Rig) -> None:
-    """20: v1 by_product, confirmed: P02's 'confirm' says it is already confirmed, 'revert' that there is nothing to go back to."""
+    """1.12: v1 by_product, confirmed: P02's 'confirm' says it is already confirmed, 'revert' that there is nothing to go back to."""
     await rig.command("confirm", "Firmware v1.0.0+0 is already confirmed")
     await rig.command("revert", "Firmware v1.0.0+0 is confirmed: nothing to go back to")
     await rig.wait_running("1.0.0", True, 5)
 
 
 async def any_confirms(rig: Rig) -> None:
-    """18: v2 by_any: the client's confirm during the test is accepted; then P02's says already confirmed."""
+    """1.13: v2 by_any: the client's confirm during the test is accepted; then P02's says already confirmed."""
     await rig.settings(selftest="skip", restart="auto-confirm")
     since = await rig.start_test("v2_by_any")
     await rig.wait_line("Self-test skipped", BOOT_S, since)
@@ -415,7 +418,7 @@ async def any_confirms(rig: Rig) -> None:
 
 
 async def any_product_confirms(rig: Rig) -> None:
-    """23: v2 by_any, 'selftestmode pass': P02's self-test confirms v2; then the client's confirm is accepted, and v2 is kept after a restart."""
+    """1.14: v2 by_any, 'selftestmode pass': P02's self-test confirms v2; then the client's confirm is accepted, and v2 is kept after a restart."""
     await rig.settings(selftest="pass", restart="auto-confirm")
     since = await rig.start_test("v2_by_any")
     await rig.wait_line("Self-test passed", BOOT_S + SELF_TEST_S, since)
@@ -430,7 +433,7 @@ async def any_product_confirms(rig: Rig) -> None:
 
 
 async def any_nobody_confirms(rig: Rig) -> None:
-    """24: v2 by_any, 'selftestmode skip': nobody confirms, the client restarts, v1 comes back."""
+    """1.15: v2 by_any, 'selftestmode skip': nobody confirms, the client restarts, v1 comes back."""
     await rig.settings(selftest="skip", restart="auto-confirm")
     since = await rig.start_test("v2_by_any")
     await rig.wait_line("Self-test skipped", BOOT_S, since)
@@ -440,7 +443,7 @@ async def any_nobody_confirms(rig: Rig) -> None:
 
 
 async def confirmed_at_boot(rig: Rig) -> None:
-    """19: v2 at_boot: confirmed when it starts, so 'selftestmode fail' gives no revert, and 'revert' has nothing to go back to."""
+    """1.16: v2 at_boot: confirmed when it starts, so 'selftestmode fail' gives no revert, and 'revert' has nothing to go back to."""
     await rig.settings(selftest="fail", restart="auto-confirm")
     since = await rig.start_test("v2_at_boot")
     await rig.wait_start(since)
@@ -450,6 +453,53 @@ async def confirmed_at_boot(rig: Rig) -> None:
     await rig.wait_running("2.0.0", True, 5)
     await rig.command("revert", "Firmware v2.0.0+0 is confirmed: nothing to go back to")
     await rig.command("confirm", "Firmware v2.0.0+0 is already confirmed")
+
+
+# --- 2. interruptions ---------------------------------------------------------------------------
+
+
+async def interrupted_upload(rig: Rig) -> None:
+    """2.1: v2 by_product, the upload stopped halfway: its image test is refused, v1 runs on, and a new upload works."""
+    image = rig.image("v2_by_product")
+    halfway = asyncio.Event()
+
+    def progress(done: int, total: int) -> None:
+        if done > total // 2:
+            halfway.set()
+
+    upload = asyncio.create_task(rig.link.upload(image, progress))
+    await asyncio.wait_for(halfway.wait(), 60)
+    upload.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await upload
+    print("    upload stopped halfway")
+    await rig.disconnect()  # a new link: the answer to the stopped request may still come
+    await rig.connect()
+    outcome = await rig.mark_for_test(image)
+    expect(not outcome.ok, "image test of a half upload accepted")
+    await rig.wait_running("1.0.0", True, 5)
+    expect((await rig.upload(image)).ok, "upload after the stopped one refused")
+    second = [s for s in await rig.slots() if s.slot == 1]
+    expect(bool(second) and second[0].sha256 == read_sha256(image), f"slot 1 does not hold v2: {second}")
+
+
+async def reset_during_swap(rig: Rig) -> None:
+    """2.2: v2 by_product, 'selftestmode pass': a hardware reset while MCUboot swaps; MCUboot finishes the swap, v2 starts as a test and confirms itself."""
+    await rig.settings(selftest="pass", restart="auto-confirm")
+    since = await rig.start_test("v2_by_product")
+    await rig.wait_line("Starting swap using offset algorithm", BOOT_S, since)
+    print("    resetting the board (OpenOCD)")
+    subprocess.run(RESET, check=True, capture_output=True)
+    await rig.wait_start(since)
+    lines = rig.lines[since:]
+    first_start = next(i for i, line in enumerate(lines) if is_start(line))
+    boots = sum("Booting MCUboot" in line for line in lines[:first_start])
+    expect(boots >= 2, "the reset came after the swap: MCUboot started only once before P02")
+    await rig.wait_line("Self-test passed", BOOT_S, since)
+    await rig.wait_running("2.0.0", True, 5)
+
+
+# --- 3. wrong images: the board check, the upload limits and MCUboot refuse them ----------------
 
 
 async def refused_by_board_check(rig: Rig, name: str) -> None:
@@ -464,14 +514,13 @@ async def refused_by_board_check(rig: Rig, name: str) -> None:
     await rig.wait_running("1.0.0", True, 5)
 
 
-async def other_board(rig: Rig) -> None:
-    """14: v2 by_product signed again for another board: erased after the upload, image test refused, v1 runs on."""
-    await refused_by_board_check(rig, "other_board.bin")
-
-
-async def no_board(rig: Rig) -> None:
-    """15: v2 by_product signed again without a board target: erased after the upload, image test refused, v1 runs on."""
-    await refused_by_board_check(rig, "no_board.bin")
+async def refused_at_first_request(rig: Rig, name: str) -> None:
+    started = time.monotonic()
+    outcome = await rig.upload(rig.image(name))
+    # rc 30: IMG_MGMT_ERR_INVALID_IMAGE_TOO_LARGE
+    expect(not outcome.ok and re.search(r"\b30\b", outcome.text) is not None, f"expected rc 30: {outcome.text}")
+    expect(time.monotonic() - started < 5, "refused only after the upload had started writing")
+    await rig.wait_running("1.0.0", True, 5)
 
 
 async def not_started(rig: Rig, name: str) -> None:
@@ -483,61 +532,64 @@ async def not_started(rig: Rig, name: str) -> None:
     expect(version(slot) == "1.0.0" and slot.confirmed, f"MCUboot started it: runs {slot.version} (confirmed: {slot.confirmed})")
 
 
-async def other_key(rig: Rig) -> None:
-    """16: v2 by_product signed again with another key: MCUboot does not start it, v1 runs on."""
-    await rig.settings(selftest="skip", restart="auto-confirm")
-    await not_started(rig, "other_key.bin")
+async def other_board(rig: Rig) -> None:
+    """3.1: v2 by_product signed again for another board: erased after the upload, image test refused, v1 runs on."""
+    await refused_by_board_check(rig, "other_board.bin")
 
 
-async def refused_at_first_request(rig: Rig, name: str) -> None:
-    started = time.monotonic()
-    outcome = await rig.upload(rig.image(name))
-    # rc 30: IMG_MGMT_ERR_INVALID_IMAGE_TOO_LARGE
-    expect(not outcome.ok and re.search(r"\b30\b", outcome.text) is not None, f"expected rc 30: {outcome.text}")
-    expect(time.monotonic() - started < 5, "refused only after the upload had started writing")
-    await rig.wait_running("1.0.0", True, 5)
+async def no_board(rig: Rig) -> None:
+    """3.2: v2 by_product signed again without a board target: erased after the upload, image test refused, v1 runs on."""
+    await refused_by_board_check(rig, "no_board.bin")
 
 
 async def too_large(rig: Rig) -> None:
-    """17: v2 by_product padded to more than slot 1: the upload is refused at its first request."""
+    """3.3: v2 by_product padded to more than slot 1: the upload is refused at its first request."""
     await refused_at_first_request(rig, "too_large.bin")
 
 
 async def over_upload_limit(rig: Rig) -> None:
-    """21: v2 by_product padded to more than slot 1 minus MCUboot's trailer: the upload is refused at its first request."""
+    """3.4: v2 by_product padded to more than slot 1 minus MCUboot's trailer: the upload is refused at its first request."""
     await refused_at_first_request(rig, "over_upload_limit.bin")
 
 
+async def other_key(rig: Rig) -> None:
+    """3.5: v2 by_product signed again with another key: MCUboot does not start it, v1 runs on."""
+    await rig.settings(selftest="skip", restart="auto-confirm")
+    await not_started(rig, "other_key.bin")
+
+
 async def over_boot_limit(rig: Rig) -> None:
-    """22: v2 by_product with code too large for MCUboot but not for mcumgr: uploaded and marked for test, MCUboot does not start it, v1 runs on."""
+    """3.6: v2 by_product with code too large for MCUboot but not for mcumgr: uploaded and marked for test, MCUboot does not start it, v1 runs on."""
     await rig.settings(selftest="skip", restart="auto-confirm")
     await not_started(rig, "over_boot_limit.bin")
 
 
 # The order keeps the flashing down: the cases that keep v2 come last, each followed by a flash
 CASES: list[tuple[str, Callable[[Rig], Awaitable[None]]]] = [
-    ("17 v2 by_product: too large", too_large),
-    ("21 v2 by_product: over the upload limit", over_upload_limit),
-    ("22 v2 by_product: over MCUboot's limit", over_boot_limit),
-    ("20 v1 by_product: confirm a confirmed image", confirm_confirmed),
-    ("1-3 v2 by_product: upload, text during it, slot 1", upload_text_and_slot1),
-    ("14 v2 by_product: other board", other_board),
-    ("15 v2 by_product: no board target", no_board),
-    ("16 v2 by_product: other key", other_key),
-    ("6 v2 by_product: self-test fails", self_test_fail),
-    ("7 v2 by_product: time limit", time_limit),
-    ("8 v2 by_product: revert command", revert_command),
-    ("9 v2 by_product: hang during the self-test", hang_during_self_test),
-    ("11 v2 by_client: client reverts", client_reverts),
-    ("24 v2 by_any: nobody confirms, the client restarts", any_nobody_confirms),
-    ("12 v1 by_product: restart declined", restart_declined),
-    ("13 v1 by_product: restart after ready", restart_ready),
-    ("4 v2 by_product: self-test passes", self_test_pass),
-    ("5 v2 by_product: client refused during the test", client_refused_during_test),
-    ("10 v2 by_client: client confirms", client_confirms),
-    ("18 v2 by_any: client confirms during the test", any_confirms),
-    ("23 v2 by_any: P02 confirms first", any_product_confirms),
-    ("19 v2 at_boot: confirmed at start", confirmed_at_boot),
+    ("3.3 v2 by_product: too large", too_large),
+    ("3.4 v2 by_product: over the upload limit", over_upload_limit),
+    ("3.6 v2 by_product: over MCUboot's limit", over_boot_limit),
+    ("1.12 v1 by_product: confirm a confirmed image", confirm_confirmed),
+    ("1.1 v2 by_product: upload, text during it, slot 1", upload_text_and_slot1),
+    ("3.1 v2 by_product: other board", other_board),
+    ("3.2 v2 by_product: no board target", no_board),
+    ("3.5 v2 by_product: other key", other_key),
+    ("1.4 v2 by_product: self-test fails", self_test_fail),
+    ("1.5 v2 by_product: time limit", time_limit),
+    ("1.6 v2 by_product: revert command", revert_command),
+    ("1.7 v2 by_product: hang during the self-test", hang_during_self_test),
+    ("1.9 v2 by_client: client reverts", client_reverts),
+    ("1.15 v2 by_any: nobody confirms, the client restarts", any_nobody_confirms),
+    ("2.1 v2 by_product: upload stopped halfway", interrupted_upload),
+    ("1.10 v1 by_product: restart declined", restart_declined),
+    ("1.11 v1 by_product: restart after ready", restart_ready),
+    ("1.2 v2 by_product: self-test passes", self_test_pass),
+    ("1.3 v2 by_product: client refused during the test", client_refused_during_test),
+    ("1.8 v2 by_client: client confirms", client_confirms),
+    ("1.13 v2 by_any: client confirms during the test", any_confirms),
+    ("1.14 v2 by_any: P02 confirms first", any_product_confirms),
+    ("2.2 v2 by_product: reset during the swap", reset_during_swap),
+    ("1.16 v2 at_boot: confirmed at start", confirmed_at_boot),
 ]
 
 
@@ -545,7 +597,7 @@ async def run(args: argparse.Namespace) -> int:
     rig = Rig(args.port, args.builds, args.images)
     skipped = []
     if not (args.images / "other_key.bin").exists():
-        skipped.append("16 v2 by_product: other key")  # an unsigned build: MCUboot checks no signature
+        skipped.append("3.5 v2 by_product: other key")  # an unsigned build: MCUboot checks no signature
     failures = []
     ran = 0
     await rig.connect()
@@ -577,7 +629,7 @@ def main() -> int:
     parser.add_argument("--port", default="/dev/tty_nucleo_g0b1re")
     parser.add_argument("--builds", type=Path, required=True)
     parser.add_argument("--images", type=Path, required=True)
-    parser.add_argument("--only", nargs="*", help="run only these cases, by number (e.g. 4 1-3)")
+    parser.add_argument("--only", nargs="*", help="run only these cases, by number (e.g. 1.2 2.1)")
     return asyncio.run(run(parser.parse_args()))
 
 

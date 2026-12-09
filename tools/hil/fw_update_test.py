@@ -461,7 +461,17 @@ async def confirmed_at_boot(rig: Rig) -> None:
 
 
 async def interrupted_upload(rig: Rig) -> None:
-    """2.1: v2 by_product, the upload stopped halfway: its image test is refused, v1 runs on, and a new upload works."""
+    """2.1: v2 by_product, the upload stopped halfway over what an earlier v2 left in slot 1: MCUboot does not start it, v1 runs on, and a new upload works."""
+    # Slot 1 as on a board in use: v1 flashed (both slots erased), then v2 by_any tested and reverted, so
+    # its remains are in slot 1. mcumgr erases slot 1 only sector by sector as it writes, so the remains
+    # stay behind a stopped upload
+    await rig.flash_v1()
+    await rig.settings(selftest="skip", restart="auto-confirm")
+    since = await rig.start_test("v2_by_any")
+    await rig.wait_line("Self-test skipped", BOOT_S, since)
+    expect((await rig.restart()).ok, "restart refused")
+    await rig.wait_running("1.0.0", True, BOOT_S)
+
     image = rig.image("v2_by_product")
     halfway = asyncio.Event()
 
@@ -477,9 +487,19 @@ async def interrupted_upload(rig: Rig) -> None:
     print("    upload stopped halfway")
     await rig.disconnect()  # a new link: the answer to the stopped request may still come
     await rig.connect()
-    outcome = await rig.mark_for_test(image)
-    expect(not outcome.ok, "image test of a half upload accepted")
-    await rig.wait_running("1.0.0", True, 5)
+
+    # mcumgr's answer depends on the remains (it reads the hash from the end of the image, without
+    # checking it), so only MCUboot's is checked: it must not start the half image
+    marked = (await rig.mark_for_test(image)).ok
+    since = len(rig.lines)
+    expect((await rig.restart()).ok, "restart refused")
+    await rig.wait_start(since)
+    slot = await rig.running()  # at the first start, as in refused_at_restart_by_mcuboot
+    expect(version(slot) == "1.0.0" and slot.confirmed, f"MCUboot started the half image: runs {slot.version}")
+    if marked:
+        refused = any("Image in the secondary slot is not valid" in line for line in rig.lines[since:])
+        expect(refused, "the half image was marked for test, but MCUboot did not say it refused it")
+
     expect((await rig.upload(image)).ok, "upload after the stopped one refused")
     second = [s for s in await rig.slots() if s.slot == 1]
     expect(bool(second) and second[0].sha256 == read_sha256(image), f"slot 1 does not hold v2: {second}")
@@ -566,32 +586,32 @@ async def over_boot_limit(rig: Rig) -> None:
     await refused_at_restart_by_mcuboot(rig, "over_boot_limit.bin")
 
 
-# The order keeps the flashing down: the cases that keep v2 come last, each followed by a flash
+# In number order; a case that keeps v2 makes the next one flash v1 again (~10 s)
 CASES: list[tuple[str, Callable[[Rig], Awaitable[None]]]] = [
-    ("3.3 v2 by_product: too large", too_large),
-    ("3.4 v2 by_product: over the upload limit", over_upload_limit),
-    ("3.6 v2 by_product: over MCUboot's limit", over_boot_limit),
-    ("1.12 v1 by_product: confirm a confirmed image", confirm_confirmed),
     ("1.1 v2 by_product: upload, text during it, slot 1", upload_text_and_slot1),
-    ("3.1 v2 by_product: other board", other_board),
-    ("3.2 v2 by_product: no board target", no_board),
-    ("3.5 v2 by_product: other key", other_key),
+    ("1.2 v2 by_product: self-test passes", self_test_pass),
+    ("1.3 v2 by_product: client refused during the test", client_refused_during_test),
     ("1.4 v2 by_product: self-test fails", self_test_fail),
     ("1.5 v2 by_product: time limit", time_limit),
     ("1.6 v2 by_product: revert command", revert_command),
     ("1.7 v2 by_product: hang during the self-test", hang_during_self_test),
+    ("1.8 v2 by_client: client confirms", client_confirms),
     ("1.9 v2 by_client: client reverts", client_reverts),
-    ("1.15 v2 by_any: nobody confirms, the client restarts", any_nobody_confirms),
-    ("2.1 v2 by_product: upload stopped halfway", interrupted_upload),
     ("1.10 v1 by_product: restart declined", restart_declined),
     ("1.11 v1 by_product: restart after ready", restart_ready),
-    ("1.2 v2 by_product: self-test passes", self_test_pass),
-    ("1.3 v2 by_product: client refused during the test", client_refused_during_test),
-    ("1.8 v2 by_client: client confirms", client_confirms),
+    ("1.12 v1 by_product: confirm a confirmed image", confirm_confirmed),
     ("1.13 v2 by_any: client confirms during the test", any_confirms),
     ("1.14 v2 by_any: P02 confirms first", any_product_confirms),
-    ("2.2 v2 by_product: reset during the swap", reset_during_swap),
+    ("1.15 v2 by_any: nobody confirms, the client restarts", any_nobody_confirms),
     ("1.16 v2 at_boot: confirmed at start", confirmed_at_boot),
+    ("2.1 v2 by_product: upload stopped halfway", interrupted_upload),
+    ("2.2 v2 by_product: reset during the swap", reset_during_swap),
+    ("3.1 v2 by_product: other board", other_board),
+    ("3.2 v2 by_product: no board target", no_board),
+    ("3.3 v2 by_product: too large", too_large),
+    ("3.4 v2 by_product: over the upload limit", over_upload_limit),
+    ("3.5 v2 by_product: other key", other_key),
+    ("3.6 v2 by_product: over MCUboot's limit", over_boot_limit),
 ]
 
 
@@ -601,6 +621,7 @@ async def run(args: argparse.Namespace) -> int:
     if not (args.images / "other_key.bin").exists():
         skipped.append("3.5 v2 by_product: other key")  # an unsigned build: MCUboot checks no signature
     failures = []
+    failed = False  # the case before
     ran = 0
     await rig.connect()
     try:
@@ -613,11 +634,17 @@ async def run(args: argparse.Namespace) -> int:
             print(f"\n{'::group::' if GITHUB else ''}=== {name}: {case.__doc__.split(': ', 1)[1]}")
             started = time.monotonic()
             try:
-                await rig.start_from_v1()
+                # After a failed case the board's state is unknown (e.g. slot 1 still marked for test): flash
+                if failed:
+                    await rig.flash_v1()
+                else:
+                    await rig.start_from_v1()
                 await case(rig)
                 result = f"PASS: {name} ({time.monotonic() - started:.0f} s)"
+                failed = False
             except Exception as e:  # Failed, or the board stopped answering
                 failures.append(name)
+                failed = True
                 result = f"FAIL: {name}: {e}"
             if GITHUB:
                 print("::endgroup::")

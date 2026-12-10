@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Hardware test of firmware updates: the right and the wrong cases, over SMP and P02's text commands.
 
-    python3 tools/hil/fw_update_test.py --port /dev/tty_nucleo_g0b1re --builds <folder> --images <folder>
+    python3 tools/hil/fw_update_test.py --board nucleo --builds <folder> --images <folder>
 
 <builds> holds the demo builds (tools/fw_update_demo/build_demo.sh), each with mcuboot/zephyr/zephyr.hex
 and app/zephyr/zephyr.signed.{hex,bin}: v1 by_product, and v2 in each confirm mode, all with demo_key
 and fuz's 20 s time limit (none with at_boot; see BUILDS). <images> holds what tools/hil/fw_update_images.py makes from v2. The
-test flashes v1 itself (OpenOCD, both slots erased first) whenever a case does not start from v1
-running and confirmed, so the first case starts from a known board.
+test flashes v1 itself (both slots erased first, as the demo app flashes) before the first case and
+whenever a case does not start from v1 running and confirmed, so each case starts from a known board.
 
 Each case prints PASS or FAIL; the board's text lines are printed with '|' in front. Needs smpclient
-(pip install smpmgr) and OpenOCD. Exits with 1 if any case fails. Nucleo only so far.
+(pip install smpmgr) and the board's flash tool (see BOARDS in tools/fw_update_demo/p02.py). Exits
+with 1 if any case fails.
 """
 
 from __future__ import annotations
@@ -25,30 +26,58 @@ import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fw_update_demo"))
-from flash import Flasher, Layout, Region, commands  # noqa: E402
+from flash import Layout, Region, commands  # noqa: E402
 from images import Slot, read_sha256  # noqa: E402
-from p02 import is_start, restart_behaviour, self_test_behaviour  # noqa: E402
+from p02 import BOARDS, Board, is_start, restart_behaviour, self_test_behaviour  # noqa: E402
 from smp_link import Outcome, SmpLink  # noqa: E402
+from smpclient.exceptions import SMPBadSequence  # noqa: E402
 
-# The demo builds the test needs, by role (folder names from build_demo.sh)
+# The demo builds the test needs, by role; the folder is <board>_<this> (build_demo.sh)
 BUILDS = {
-    "v1_by_product": "nucleo_g0b1re_v1.0.0_by_product_demo_key",
-    "v2_by_product": "nucleo_g0b1re_v2.0.0_by_product_demo_key",
-    "v2_by_client": "nucleo_g0b1re_v2.0.0_by_client_demo_key",
-    "v2_by_any": "nucleo_g0b1re_v2.0.0_by_any_demo_key",
-    "v2_at_boot": "nucleo_g0b1re_v2.0.0_at_boot_demo_key",
+    "v1_by_product": "v1.0.0_by_product_demo_key",
+    "v2_by_product": "v2.0.0_by_product_demo_key",
+    "v2_by_client": "v2.0.0_by_client_demo_key",
+    "v2_by_any": "v2.0.0_by_any_demo_key",
+    "v2_at_boot": "v2.0.0_at_boot_demo_key",
 }
 # The wrong images are not builds: tools/hil/fw_update_images.py makes them from v2_by_product in CI's
 # build job and puts them in <images>: signed again for another board (other_board.bin), without a
 # board target (no_board.bin) or with another key (other_key.bin); padded to more than slot 1
 # (too_large.bin) or to more than mcumgr's limit for an upload (over_upload_limit.bin); and with its code
 # padded to more than MCUboot's limit but less than mcumgr's (over_boot_limit.bin).
-FLASHER = Flasher("openocd", "board/st_nucleo_g0.cfg")
-# A hardware reset through the ST-Link, as close to a power cut as CI gets (the board keeps its power)
-RESET = ["openocd", "-f", FLASHER.target, "-c", "init", "-c", "reset run", "-c", "shutdown"]
+
+
+@dataclass(frozen=True)
+class BootLines:
+    """What the board's MCUboot prints, as far as the test reads it."""
+
+    started: str  # at each start
+    swap_started: str  # when a swap may have started (2.2 resets the board after it)
+    swap_done: str | None  # after the swap, before the image starts (None: 2.2 does not check it)
+    refused: str | None  # when it does not start the image marked for test (None: it prints nothing)
+
+
+# Espressif's MCUboot port (the Nano) prints no swap lines and no refusal: its swap takes ~3 s
+# between its start line and 'Loading image 0'
+BOOT_LINES = {
+    "nucleo": BootLines("Booting MCUboot", "Starting swap using offset algorithm", None, "Image in the secondary slot is not valid"),
+    "nano": BootLines("MCUboot 2nd stage bootloader", "MCUboot 2nd stage bootloader", "Loading image 0", None),
+}
+
+
+def reset_command(board: Board, port: str) -> list[str]:
+    """A hardware reset of the board, as close to a power cut as CI gets (the board keeps its power)."""
+    if board.flasher.tool == "openocd":  # through the ST-Link
+        return ["openocd", "-f", board.flasher.target, "-c", "init", "-c", "reset run", "-c", "shutdown"]
+    if board.flasher.tool == "esptool":  # through the board's own port: into the ROM bootloader, then a reset
+        esptool = [sys.executable, "-m", "esptool", "--chip", board.flasher.target, "-p", port]
+        return esptool + ["--before", "default-reset", "--after", "hard-reset", "chip-id"]
+    raise ValueError(f"no hardware reset for {board.key}")
+
 
 GITHUB = os.environ.get("GITHUB_ACTIONS") == "true"  # running in CI
 CONFIRM_TIMEOUT_S = 20  # fuz's CONFIG_FUZ_CONFIRM_TIMEOUT_MS in the demo builds
@@ -73,7 +102,9 @@ def version(slot: Slot) -> str:
 class Rig:
     """The board, its port and its builds."""
 
-    def __init__(self, port: str, builds: Path, images: Path) -> None:
+    def __init__(self, board: Board, port: str, builds: Path, images: Path) -> None:
+        self.board = board
+        self.boot_lines = BOOT_LINES[board.key]
         self.port = port
         self.builds = builds
         self.images = images
@@ -87,13 +118,19 @@ class Rig:
     # --- the port ---------------------------------------------------------------------------------
 
     async def connect(self) -> None:
+        """Opens the port; done when an image state read gets its own answer."""
         deadline = time.monotonic() + BOOT_S
         while True:
             self.link = SmpLink(self.port)  # a new one each time, as the demo app does
             try:
                 await self.link.connect()
+                # Opened while P02 starts, the answer to mcumgr's parameters can come after the client
+                # gave up on it, and every answer after it is one request late (SMPBadSequence)
+                await self.link.read_slots()
                 return
             except Exception:
+                with contextlib.suppress(Exception):
+                    await self.poll()  # the lines that came meanwhile
                 await self.disconnect()
                 if time.monotonic() > deadline:
                     raise
@@ -139,6 +176,15 @@ class Rig:
             await self.poll()
             await asyncio.sleep(0.1)
 
+    async def hardware_reset(self) -> None:
+        print(f"    resetting the board ({self.board.flasher.tool})")
+        through_port = self.board.flasher.tool == "esptool"
+        if through_port:  # esptool needs the port to itself
+            await self.disconnect()
+        subprocess.run(reset_command(self.board, self.port), check=True, capture_output=True)
+        if through_port:
+            await self.connect()
+
     # --- the board's state ------------------------------------------------------------------------
 
     async def slots(self, timeout_s: float = BOOT_S) -> list[Slot]:
@@ -151,6 +197,13 @@ class Rig:
             except Exception as e:  # no answer while MCUboot swaps or P02 starts
                 if time.monotonic() > deadline:
                     raise Failed(f"no answer to image state read within {timeout_s:.0f} s ({e})")
+                if isinstance(e, SMPBadSequence):
+                    # A request sent during the restart was kept by the Nano's USB and answered after it,
+                    # too late: every answer is now one request late, so the link is opened again
+                    print("    an answer came too late: connecting again")
+                    await self.disconnect()
+                    await self.connect()
+                    continue
                 await asyncio.sleep(1)
 
     async def running(self, timeout_s: float = BOOT_S) -> Slot:
@@ -184,8 +237,8 @@ class Rig:
     async def flash_v1(self) -> None:
         print("    flashing v1 (both slots erased)")
         await self.disconnect()
-        build = self.builds / BUILDS["v1_by_product"]
-        for command in commands(FLASHER, build, self.layout, self.port):
+        build = self.build("v1_by_product")
+        for command in commands(self.board.flasher, build, self.layout, self.port):
             subprocess.run(command, check=True, capture_output=True)
         await self.connect()
         await self.wait_running("1.0.0", True, BOOT_S)
@@ -214,9 +267,12 @@ class Rig:
 
     # --- updates ----------------------------------------------------------------------------------
 
+    def build(self, role: str) -> Path:
+        return self.builds / f"{self.board.board}_{BUILDS[role]}"
+
     def image(self, name: str) -> bytes:
         if name in BUILDS:
-            return (self.builds / BUILDS[name] / "app" / "zephyr" / "zephyr.signed.bin").read_bytes()
+            return (self.build(name) / "app" / "zephyr" / "zephyr.signed.bin").read_bytes()
         return (self.images / name).read_bytes()
 
     async def upload(self, image: bytes) -> Outcome:
@@ -496,8 +552,9 @@ async def interrupted_upload(rig: Rig) -> None:
     await rig.wait_start(since)
     slot = await rig.running()  # at the first start, as in refused_at_restart_by_mcuboot
     expect(version(slot) == "1.0.0" and slot.confirmed, f"MCUboot started the half image: runs {slot.version}")
-    if marked:
-        refused = any("Image in the secondary slot is not valid" in line for line in rig.lines[since:])
+    refused_line = rig.boot_lines.refused
+    if marked and refused_line:
+        refused = any(refused_line in line for line in rig.lines[since:])
         expect(refused, "the half image was marked for test, but MCUboot did not say it refused it")
 
     expect((await rig.upload(image)).ok, "upload after the stopped one refused")
@@ -509,14 +566,22 @@ async def reset_during_swap(rig: Rig) -> None:
     """2.2: v2 by_product, 'selftestmode pass': a hardware reset while MCUboot swaps; MCUboot finishes the swap, v2 starts as a test and confirms itself."""
     await rig.settings(selftest="pass", restart="auto-confirm")
     since = await rig.start_test("v2_by_product")
-    await rig.wait_line("Starting swap using offset algorithm", BOOT_S, since)
-    print("    resetting the board (OpenOCD)")
-    subprocess.run(RESET, check=True, capture_output=True)
+    boot = rig.boot_lines
+    await rig.wait_line(boot.swap_started, BOOT_S, since)
+    await rig.poll()
+    reset_at = len(rig.lines)
+    await rig.hardware_reset()
     await rig.wait_start(since)
-    lines = rig.lines[since:]
-    first_start = next(i for i, line in enumerate(lines) if is_start(line))
-    boots = sum("Booting MCUboot" in line for line in lines[:first_start])
-    expect(boots >= 2, "the reset came after the swap: MCUboot started only once before P02")
+    if boot.swap_done:
+        # The lines right after the reset are lost while esptool has the port, so MCUboot's second start
+        # is not seen: the swap must not have ended before the reset
+        done = any(boot.swap_done in line for line in rig.lines[since:reset_at])
+        expect(not done, "the reset came after the swap: MCUboot had finished it")
+    else:
+        lines = rig.lines[since:]
+        first_start = next(i for i, line in enumerate(lines) if is_start(line))
+        boots = sum(boot.started in line for line in lines[:first_start])
+        expect(boots >= 2, "the reset came after the swap: MCUboot started only once before P02")
     await rig.wait_line("Self-test passed", BOOT_S, since)
     await rig.wait_running("2.0.0", True, 5)
 
@@ -616,15 +681,16 @@ CASES: list[tuple[str, Callable[[Rig], Awaitable[None]]]] = [
 
 
 async def run(args: argparse.Namespace) -> int:
-    rig = Rig(args.port, args.builds, args.images)
+    board = next(b for b in BOARDS if b.key == args.board)
+    rig = Rig(board, args.port or board.port, args.builds, args.images)
     skipped = []
     if not (args.images / "other_key.bin").exists():
         skipped.append("3.5 v2 by_product: other key")  # an unsigned build: MCUboot checks no signature
     failures = []
     failed = False  # the case before
     ran = 0
-    await rig.connect()
     try:
+        # Flashed before the first connect: the board may run something without SMP (ESP-IDF on the Nano)
         await rig.flash_v1()
         for name, case in CASES:
             if name in skipped or (args.only and not any(name.startswith(n + " ") for n in args.only)):
@@ -659,7 +725,8 @@ async def run(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--port", default="/dev/tty_nucleo_g0b1re")
+    parser.add_argument("--board", choices=[b.key for b in BOARDS], default="nucleo")
+    parser.add_argument("--port", help="the board's port (default: its fixed name from tools/udev/99-p02.rules)")
     parser.add_argument("--builds", type=Path, required=True)
     parser.add_argument("--images", type=Path, required=True)
     parser.add_argument("--only", nargs="*", help="run only these cases, by number (e.g. 1.2 2.1)")

@@ -2,7 +2,7 @@
 
 import unittest
 
-from fw_update_images import board_of, changed, has_key, sign_command, with_slot_size
+from fw_update_images import board_of, changed, has_key, other_board, sign_command, with_slot_size
 
 NINJA = (
     "  POST_BUILD = cd /b/app/zephyr && /usr/bin/cmake -E copy zephyr_final.map zephyr.map && "
@@ -53,6 +53,15 @@ class Changed(unittest.TestCase):
     def test_board_of(self):
         self.assertEqual(board_of(self.command), "nucleo_g0b1re/stm32g0b1xx")
         self.assertIsNone(board_of(changed(self.command, board=None, key=None, source="i", target="o")))
+
+
+class OtherBoard(unittest.TestCase):
+    def test_not_the_builds_own(self):
+        self.assertEqual(other_board("nucleo_g0b1re/stm32g0b1xx"), "arduino_nano_esp32/esp32s3/procpu")
+        self.assertEqual(other_board("arduino_nano_esp32/esp32s3/procpu"), "nucleo_g0b1re/stm32g0b1xx")
+
+    def test_no_board_target(self):
+        self.assertIn(other_board(None), ("arduino_nano_esp32/esp32s3/procpu", "nucleo_g0b1re/stm32g0b1xx"))
 
 
 if __name__ == "__main__":

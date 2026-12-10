@@ -8,17 +8,26 @@ up inside a frame.
 
 from __future__ import annotations
 
+import asyncio
+import binascii
 from collections.abc import Callable
+from hashlib import sha256
 
 from smp.error import MGMT_ERR
+from smp.exceptions import SMPDecodeError
 from smpclient import SMPClient
-from smpclient.exceptions import SMPUploadError
+from smpclient.exceptions import SMPBadSequence, SMPUploadError
 from smpclient.generics import error, success
-from smpclient.requests.image_management import ImageStatesRead, ImageStatesWrite
+from smpclient.requests.image_management import ImageStatesRead, ImageStatesWrite, ImageUploadWrite
 from smpclient.requests.os_management import ResetWrite
 from smpclient.transport.serial import SMPSerialTransport
 
 from images import Slot
+
+# How often a chunk of an upload is sent again when its answer does not come: SMP over a serial port
+# has no retransmission of its own, so the client sends the chunk again (see AGENTS.md: Upload retries)
+UPLOAD_RETRIES = 3
+FIRST_CHUNK_TIMEOUT_S = 40.0  # as smpclient's upload(): the first request may erase flash first
 
 
 class _Transport(SMPSerialTransport):
@@ -27,9 +36,19 @@ class _Transport(SMPSerialTransport):
     def __init__(self) -> None:
         # Without a write timeout, a board that takes no input blocks the write for ever
         super().__init__(write_timeout=2.0)
-        # DTR/RTS low before opening: on the ESP32-S3's USB-Serial/JTAG they drive reset and boot mode
-        self._conn.dtr = False
+        # DTR high and RTS low: on the ESP32-S3's USB-Serial/JTAG, RTS high with DTR low resets the chip.
+        # Linux raises both at open and pyserial then sets DTR before RTS, so with both low the Nano was
+        # reset at every open (see AGENTS.md: Opening the port)
+        self._conn.dtr = True
         self._conn.rts = False
+
+    def drop_partial_frame(self) -> None:
+        """Forgets a frame begun but not ended (its end was lost), and frames not yet read: the next
+        answer would otherwise be added to it and not decode."""
+        self._buffer.clear()
+        self._buffer_state = SMPSerialTransport.BufferState.SERIAL
+        while not self._smp_packet_queue.empty():
+            self._smp_packet_queue.get_nowait()
 
     async def write_text(self, data: bytes) -> None:
         with self._serial_exception_to_disconnected():
@@ -117,13 +136,62 @@ class SmpLink:
         ]
 
     async def upload(self, image: bytes, progress: Callable[[int, int], None]) -> Outcome:
-        """Writes the image to slot 1; progress(done, total) after each chunk."""
-        try:
-            async for offset in self._client.upload(image, slot=1):
-                progress(offset, len(image))
-        except SMPUploadError as e:  # the board refused a chunk; a timeout is raised to the caller
-            return Outcome(False, f"upload: refused ({e})")
-        return Outcome(True, f"upload: {len(image)} B written to slot 1")
+        """Writes the image to slot 1; progress(done, total) after each chunk.
+
+        The steps of smpclient's upload(), with each chunk sent again when its answer does not come.
+        mcumgr answers each chunk with the offset it expects next, also for a chunk it already has,
+        so sending a chunk again is safe. A timeout after the last retry is raised to the caller.
+        """
+        offset = 0
+        resent = 0
+        while True:
+            response, again = await self._upload_chunk(image, offset)
+            resent += again
+            if error(response):
+                return Outcome(False, f"upload: refused ({_error_text(response)})")
+            if response.off is None:
+                return Outcome(False, "upload: no offset in the answer")
+            offset = response.off
+            progress(offset, len(image))
+            if offset == len(image):
+                break
+        if response.match is False:
+            return Outcome(False, "upload: the board's SHA256 of the image does not match")
+        note = f", {resent} chunk(s) sent again" if resent else ""
+        return Outcome(True, f"upload: {len(image)} B written to slot 1{note}")
+
+    async def _upload_chunk(self, image: bytes, offset: int) -> tuple[object, int]:
+        """The answer to the chunk at `offset`, and how often it was sent again."""
+        first = offset == 0
+        for attempt in range(UPLOAD_RETRIES + 1):
+            request = ImageUploadWrite(
+                off=offset,
+                data=b"",
+                image=1 if first else None,
+                len=len(image) if first else None,
+                sha=sha256(image).digest() if first else None,
+                upgrade=False if first else None,
+            )
+            # smpclient's own sizing: as much data as the board's buffer takes
+            request = self._client._maximize_upload_packet(request, image)
+            timeout_s = FIRST_CHUNK_TIMEOUT_S if first else None
+            try:
+                return await self._client.request(request, timeout_s=timeout_s), attempt
+            except (TimeoutError, binascii.Error, SMPDecodeError):  # no answer, or a damaged one
+                if attempt == UPLOAD_RETRIES:
+                    raise
+                self._transport.drop_partial_frame()
+            except SMPBadSequence:
+                # The late answer to the try before: this try's own answer follows, and is dropped so
+                # that the next answer belongs to the next request
+                if attempt == UPLOAD_RETRIES:
+                    raise
+                try:
+                    async with asyncio.timeout(self._client._timeout_s):
+                        await self._transport.receive()
+                except TimeoutError:
+                    pass
+        raise AssertionError("unreachable")
 
     async def mark(self, sha256: bytes, permanent: bool) -> Outcome:
         """Marks the image in slot 1 for a test at the next restart, or to install permanently."""

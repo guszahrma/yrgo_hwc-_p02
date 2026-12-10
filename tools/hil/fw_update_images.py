@@ -6,7 +6,8 @@
 Signs the demo build's unsigned zephyr.bin again with the build's own imgtool command (from its
 build.ninja), changed for each case, and writes into <folder>:
 
-    other_board.bin  board target TLV for another board (fuz's board check erases it)
+    other_board.bin  board target TLV for another board, the Nano's or the Nucleo's (fuz's board check
+                     erases it)
     no_board.bin     no board target TLV (fuz's board check erases it)
     other_key.bin    signed with a key of its own (MCUboot from a demo_key build does not start it);
                      only when the build is signed
@@ -39,8 +40,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fw_update_demo"))
 from check_image_size import load_edt, measure, partition  # noqa: E402
 from flash import read_layout  # noqa: E402
 
-# A board target that is not the Nucleo's, as Zephyr writes it (fuz compares all of it)
-OTHER_BOARD = "arduino_nano_esp32/esp32s3/procpu"
+# Board targets as Zephyr writes them (fuz compares all of it); other_board.bin gets one that is not the build's
+BOARD_TARGETS = ("arduino_nano_esp32/esp32s3/procpu", "nucleo_g0b1re/stm32g0b1xx")
 BOARD_TLV = "0xa0"  # fuz's CONFIG_FUZ_BOARD_TLV
 
 
@@ -84,6 +85,11 @@ def board_of(command: list[str]) -> str | None:
     return command[command.index(BOARD_TLV) + 1] if BOARD_TLV in command else None
 
 
+def other_board(own: str | None) -> str:
+    """A board target that is not the build's own."""
+    return next(target for target in BOARD_TARGETS if target != own)
+
+
 def has_key(command: list[str]) -> bool:
     return "--key" in command
 
@@ -102,7 +108,7 @@ def main() -> int:
     def sign(name: str, board: str | None, key: str | None = None, code: str = source) -> None:
         subprocess.run(changed(command, board=board, key=key, source=code, target=str(args.out / name)), check=True)
 
-    sign("other_board.bin", OTHER_BOARD)
+    sign("other_board.bin", other_board(board_of(command)))
     sign("no_board.bin", None)
     if has_key(command):
         imgtool = command[: command.index("sign")]  # python and imgtool.py, as the build runs it

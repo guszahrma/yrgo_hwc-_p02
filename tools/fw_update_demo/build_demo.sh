@@ -92,13 +92,17 @@ build_one() {
         return 1
     fi
 
+    # fuz's time limit does not exist with at_boot, which never runs an image as a test
+    if [[ "$mode" != at_boot ]]; then
+        extra+=(-Dapp_CONFIG_FUZ_CONFIRM_TIMEOUT_MS="$TIMEOUT_MS")
+    fi
+
     local dir="zephyr/app/build/${target%%/*}_v${version}_${mode}${suffix}"
     echo "=== $dir"
     (cd "$root" && west build -p always --sysbuild -b "$target" -s zephyr/app -d "$dir" -- \
         "${extra[@]}" \
         -Dapp_CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION=\""$version"\" \
-        -Dapp_CONFIG_FUZ_CONFIRM_"${mode^^}"=y \
-        -Dapp_CONFIG_FUZ_CONFIRM_TIMEOUT_MS="$TIMEOUT_MS")
+        -Dapp_CONFIG_FUZ_CONFIRM_"${mode^^}"=y)
 }
 
 [[ $# -ge 1 ]] || usage

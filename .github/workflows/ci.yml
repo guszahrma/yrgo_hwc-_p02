@@ -482,7 +482,7 @@ jobs:
   hardware-test-nucleo-fw-update:
     name: Test firmware updates on the Nucleo-G0B1RE
     runs-on: [self-hosted, nucleo_g0b1re]
-    # ~9 min when all goes well; a hung board would otherwise hold the runner for GitHub's 6 hours
+    # ~13 min when all goes well; a hung board would otherwise hold the runner for GitHub's 6 hours
     timeout-minutes: 25
     needs: [zephyr-build-nucleo, hardware-test-nucleo]
     concurrency:

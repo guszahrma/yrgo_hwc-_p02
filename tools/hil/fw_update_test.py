@@ -226,6 +226,26 @@ class Rig:
         await self.poll()
         return outcome
 
+    async def upload_halfway(self, image: bytes) -> list[int]:
+        """Starts an upload, stops it halfway and connects again; returns the offsets the board answered."""
+        offsets: list[int] = []
+        halfway = asyncio.Event()
+
+        def progress(done: int, total: int) -> None:
+            offsets.append(done)
+            if done > total // 2:
+                halfway.set()
+
+        upload = asyncio.create_task(self.link.upload(image, progress))
+        await asyncio.wait_for(halfway.wait(), 60)
+        upload.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await upload
+        print(f"    upload stopped halfway (offsets {offsets[0]} to {offsets[-1]} of {len(image)} B)")
+        await self.disconnect()  # a new link: the answer to the stopped request may still come
+        await self.connect()
+        return offsets
+
     async def mark_for_test(self, image: bytes) -> Outcome:
         outcome = await self.link.mark(read_sha256(image), permanent=False)
         print(f"    {outcome.text}")
@@ -473,20 +493,7 @@ async def interrupted_upload(rig: Rig) -> None:
     await rig.wait_running("1.0.0", True, BOOT_S)
 
     image = rig.image("v2_by_product")
-    halfway = asyncio.Event()
-
-    def progress(done: int, total: int) -> None:
-        if done > total // 2:
-            halfway.set()
-
-    upload = asyncio.create_task(rig.link.upload(image, progress))
-    await asyncio.wait_for(halfway.wait(), 60)
-    upload.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await upload
-    print("    upload stopped halfway")
-    await rig.disconnect()  # a new link: the answer to the stopped request may still come
-    await rig.connect()
+    await rig.upload_halfway(image)
 
     # mcumgr's answer depends on the remains (it reads the hash from the end of the image, without
     # checking it), so only MCUboot's is checked: it must not start the half image
@@ -519,6 +526,34 @@ async def reset_during_swap(rig: Rig) -> None:
     expect(boots >= 2, "the reset came after the swap: MCUboot started only once before P02")
     await rig.wait_line("Self-test passed", BOOT_S, since)
     await rig.wait_running("2.0.0", True, 5)
+
+
+async def same_image_interrupted(rig: Rig) -> None:
+    """2.3: v2 by_product uploaded, and the same image again, stopped halfway: the client's image test is refused; after a finished upload it is accepted."""
+    await rig.flash_v1()
+    image = rig.image("v2_by_product")
+    try:
+        # Not marked for test: mcumgr would then refuse the next upload
+        expect((await rig.upload(image)).ok, "upload refused")
+        second = [s for s in await rig.slots() if s.slot == 1]
+        expect(bool(second) and second[0].sha256 == read_sha256(image), f"slot 1 does not hold v2: {second}")
+
+        offsets = await rig.upload_halfway(image)
+        # The first answer comes after one chunk; a resumed upload would answer where it was stopped
+        expect(offsets[0] < 1024, f"the second upload did not start from 0: first offset {offsets[0]}")
+        expect(offsets[-1] < len(image), "the second upload was not stopped before its end")
+
+        # The first upload's TLVs, with the same hash, must not be taken for the half image's (fuz #47)
+        outcome = await rig.mark_for_test(image)
+        # rc 8: IMG_MGMT_ERR_HASH_NOT_FOUND, no image with that hash
+        expect(not outcome.ok and outcome.text.endswith("rc 8)"), f"expected rc 8: {outcome.text}")
+
+        # mcumgr resumes the stopped upload (same image, no restart in between)
+        expect((await rig.upload(image)).ok, "upload after the stopped one refused")
+        expect((await rig.mark_for_test(image)).ok, "image test refused after a finished upload")
+    finally:
+        # v2 may be marked for test while v1 runs, which start_from_v1() does not see
+        await rig.flash_v1()
 
 
 # --- 3. wrong images: the board check, the upload limits and MCUboot refuse them ----------------
@@ -606,6 +641,7 @@ CASES: list[tuple[str, Callable[[Rig], Awaitable[None]]]] = [
     ("1.16 v2 at_boot: confirmed at start", confirmed_at_boot),
     ("2.1 v2 by_product: upload stopped halfway", interrupted_upload),
     ("2.2 v2 by_product: reset during the swap", reset_during_swap),
+    ("2.3 v2 by_product: the same image again, stopped halfway", same_image_interrupted),
     ("3.1 v2 by_product: other board", other_board),
     ("3.2 v2 by_product: no board target", no_board),
     ("3.3 v2 by_product: too large", too_large),
